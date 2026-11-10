@@ -1,5 +1,6 @@
 from django import forms
 from django.core.exceptions import ValidationError
+from django.db.models import Q
 
 from gateway.netguard import normalize_api_base_url, validate_api_base_url
 
@@ -93,7 +94,11 @@ class ProxyAppForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields["tier"].queryset = AccessTier.objects.filter(is_active=True)
+        # A retired tier stays selectable only for the app already on it.
+        offered = Q(accepts_new_apps=True)
+        if self.instance.tier_id:
+            offered |= Q(pk=self.instance.tier_id)
+        self.fields["tier"].queryset = AccessTier.objects.filter(offered, is_active=True)
         self.fields["tier"].empty_label = None
         self.fields["tier"].required = True
 

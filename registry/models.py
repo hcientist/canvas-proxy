@@ -85,6 +85,11 @@ class AccessTier(models.Model):
     )
 
     is_active = models.BooleanField(default=True)
+    accepts_new_apps = models.BooleanField(
+        default=True,
+        help_text="Offer this tier when registering an app. Turning it off hides "
+        "it from the form but leaves apps already on it working.",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

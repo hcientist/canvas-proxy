@@ -7,6 +7,7 @@ from django.urls import reverse
 
 from canvasclient import client
 from oauth.models import CanvasGrant, ProxyToken
+from registry.forms import ProxyAppForm
 from registry.models import AccessTier, AppStatus, ProxyApp, validate_redirect_uri
 
 User = get_user_model()
@@ -333,3 +334,24 @@ class HomePageTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Read-only")
         self.assertNotContains(response, "Read/write")
+
+    def test_home_hides_tiers_closed_to_new_apps(self):
+        make_tier()
+        make_tier(slug="read_basic", name="Legacy read", accepts_new_apps=False)
+        response = self.client.get(reverse("registry:home"))
+        self.assertNotContains(response, "Legacy read")
+
+
+class RetiredTierTests(TestCase):
+    def setUp(self):
+        self.open = make_tier()
+        self.retired = make_tier(slug="read_basic", accepts_new_apps=False)
+
+    def test_new_app_form_omits_retired_tier(self):
+        choices = ProxyAppForm().fields["tier"].queryset
+        self.assertQuerySetEqual(choices, [self.open])
+
+    def test_app_on_retired_tier_keeps_it_as_a_choice(self):
+        app = make_app(make_user(), self.retired)
+        choices = ProxyAppForm(instance=app).fields["tier"].queryset
+        self.assertIn(self.retired, choices)

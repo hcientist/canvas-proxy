@@ -35,7 +35,7 @@ def home(request):
         request,
         "registry/home.html",
         {
-            "tiers": AccessTier.objects.filter(is_active=True),
+            "tiers": AccessTier.objects.filter(is_active=True, accepts_new_apps=True),
             "canvas_base_url": settings.CANVAS_BASE_URL,
             "proxy_base_url": settings.PROXY_BASE_URL,
         },
@@ -81,7 +81,7 @@ def app_choose_kind(request):
     return render(
         request,
         "registry/app_choose_kind.html",
-        {"tiers": AccessTier.objects.filter(is_active=True)},
+        {"tiers": AccessTier.objects.filter(is_active=True, accepts_new_apps=True)},
     )
 
 
