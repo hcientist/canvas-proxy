@@ -99,6 +99,7 @@
     <nav>
       {% if user.is_authenticated %}
         <a href="{% url 'registry:app_list' %}">My apps</a>
+        <a href="{% url 'personal:index' %}">Personal tokens</a>
         {% if user.is_staff %}
           <a href="{% url 'registry:review_queue' %}">Review{% if pending_review_count %} ({{ pending_review_count }}){% endif %}</a>
           <a href="/admin/">Admin</a>

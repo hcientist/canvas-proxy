@@ -321,6 +321,9 @@ class ProxyToken(models.Model):
     replaced_by = models.ForeignKey(
         "self", null=True, blank=True, on_delete=models.SET_NULL, related_name="replaces"
     )
+    label = models.CharField(
+        max_length=100, blank=True, help_text="The user's name for a personal token."
+    )
 
     class Meta:
         ordering = ("-created_at",)
@@ -330,18 +333,29 @@ class ProxyToken(models.Model):
         return f"token for {self.grant_id}"
 
     @classmethod
-    def issue(cls, grant):
-        """Create a token pair, returning (instance, access_raw, refresh_raw)."""
+    def issue(cls, grant, lifetime=None, refreshable=True, label=""):
+        """Create a token pair, returning (instance, access_raw, refresh_raw).
+
+        A non-refreshable token gets no refresh token, and its refresh window
+        closes when it expires, so prune_expired sees the grant as orphaned
+        once the last such token lapses.
+        """
         access_raw = crypto.generate_token(40)
-        refresh_raw = crypto.generate_token(40)
+        refresh_raw = crypto.generate_token(40) if refreshable else None
         now = timezone.now()
+        expires_at = now + timezone.timedelta(
+            seconds=lifetime or settings.ACCESS_TOKEN_TTL
+        )
         token = cls.objects.create(
             grant=grant,
             access_token_digest=crypto.token_digest(access_raw),
-            refresh_token_digest=crypto.token_digest(refresh_raw),
-            expires_at=now + timezone.timedelta(seconds=settings.ACCESS_TOKEN_TTL),
+            refresh_token_digest=crypto.token_digest(refresh_raw) if refreshable else None,
+            expires_at=expires_at,
             refresh_expires_at=now
-            + timezone.timedelta(seconds=settings.REFRESH_TOKEN_TTL),
+            + timezone.timedelta(seconds=settings.REFRESH_TOKEN_TTL)
+            if refreshable
+            else expires_at,
+            label=label,
         )
         return token, access_raw, refresh_raw
 

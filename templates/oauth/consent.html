@@ -6,7 +6,11 @@
 {% else %}
   <h1>{{ app.name }} wants access to your Canvas account</h1>
 {% endif %}
-<p class="lede">Registered by {{ app.owner.display_name }}.</p>
+{% if app.is_personal %}
+  <p class="lede">A personal token for your own scripts, issued by this proxy.</p>
+{% else %}
+  <p class="lede">Registered by {{ app.owner.display_name }}.</p>
+{% endif %}
 
 <div class="panel">
   {% if app.description %}<p>{{ app.description }}</p>{% endif %}

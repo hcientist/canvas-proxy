@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}Personal tokens{% endblock %}
+{% block content %}
+<h1>Personal tokens</h1>
+<p class="lede">
+  A short-lived token for your own scripts, in place of a Canvas personal access
+  token. Point the script at <code>{{ proxy_base_url }}</code> instead of Canvas.
+</p>
+
+{% if not user.is_canvas_linked %}
+  <div class="panel">
+    <p class="small" style="margin:0">
+      Personal tokens act as your Canvas account, so this account needs to be
+      signed in through Canvas to create them.
+    </p>
+  </div>
+{% else %}
+  <div class="panel">
+    <h2 style="margin-top:0">Your tokens</h2>
+    {% if tokens %}
+      <table>
+        <thead>
+          <tr><th>Label</th><th>Access level</th><th>Expires</th><th>Last used</th><th></th></tr>
+        </thead>
+        <tbody>
+          {% for token in tokens %}
+            <tr>
+              <td>{{ token.label|default:"—" }}</td>
+              <td>{{ token.grant.tier.name }}</td>
+              <td>{{ token.expires_at|date:"M j, H:i" }}</td>
+              <td>{{ token.last_used_at|date:"M j, H:i"|default:"never" }}</td>
+              <td>
+                <form method="post" action="{% url 'personal:revoke' token.pk %}" style="margin:0">
+                  {% csrf_token %}<button class="btn secondary" type="submit">Revoke</button>
+                </form>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p class="empty" style="margin:0">You have no live personal tokens.</p>
+    {% endif %}
+  </div>
+
+  <div class="panel">
+    <h2 style="margin-top:0">New token</h2>
+    <p class="small muted">
+      You will confirm on Canvas, as when authorizing an app. The token is shown
+      once, cannot be refreshed, and only reaches what its access level allows.
+    </p>
+    <form method="post" action="{% url 'personal:create' %}">
+      {% csrf_token %}
+      {{ form.as_p }}
+      <div class="actions">
+        <button class="btn" type="submit">Continue to Canvas</button>
+      </div>
+    </form>
+  </div>
+{% endif %}
+{% endblock %}

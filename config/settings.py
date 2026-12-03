@@ -242,6 +242,8 @@ AUTHORIZATION_REQUEST_TTL = int(env("AUTHORIZATION_REQUEST_TTL", "600"))
 AUTHORIZATION_CODE_TTL = int(env("AUTHORIZATION_CODE_TTL", "60"))
 ACCESS_TOKEN_TTL = int(env("ACCESS_TOKEN_TTL", "3600"))
 REFRESH_TOKEN_TTL = int(env("REFRESH_TOKEN_TTL", str(90 * 24 * 3600)))
+# Longest lifetime the personal-token page offers. Those tokens never refresh.
+PERSONAL_TOKEN_MAX_TTL = int(env("PERSONAL_TOKEN_MAX_TTL", str(7 * 24 * 3600)))
 
 # Per-app request ceiling applied on top of whatever Canvas enforces.
 RATE_LIMIT_PER_MINUTE = int(env("RATE_LIMIT_PER_MINUTE", "600"))

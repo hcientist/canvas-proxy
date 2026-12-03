@@ -306,6 +306,11 @@ class ProxyApp(models.Model):
         default=False,
         help_text="Public clients (SPAs, mobile, CLI) hold no secret and must use PKCE.",
     )
+    is_personal = models.BooleanField(
+        default=False,
+        editable=False,
+        help_text="Built-in app behind the personal-token page, one per tier.",
+    )
 
     status = models.CharField(
         max_length=20, choices=AppStatus.choices, default=AppStatus.DRAFT

@@ -69,6 +69,16 @@
   </p>
 </div>
 
+<h2>Scripts</h2>
+<div class="panel">
+  <p class="small" style="margin:0">
+    For a script that would use a Canvas personal access token, such as one built on
+    <code>canvasapi</code>, create a short-lived
+    <a href="{% url 'personal:index' %}">personal token</a> and point the script at
+    <code>{{ proxy_base_url }}</code>.
+  </p>
+</div>
+
 <div class="actions">
   {% if user.is_authenticated %}
     <a class="btn" href="{% url 'registry:app_choose_kind' %}">Register an app</a>

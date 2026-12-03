@@ -18,6 +18,7 @@ urlpatterns = [
     path("login/oauth2/token", oauth_views.canvas_style_token),
     path("api/", include("gateway.urls")),
     path("ext/", include("gateway.urls_external")),
+    path("tokens/", include("oauth.urls_personal")),
     # Dashboard routes are last: they own the remaining namespace.
     path("", include("registry.urls")),
 ]

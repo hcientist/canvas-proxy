@@ -413,6 +413,30 @@ untouched.
 client written against Canvas directly can often be repointed by changing only
 its base URL.
 
+### Personal tokens (for scripts)
+
+A script that would otherwise use a Canvas personal access token -- with
+`canvasapi`, say -- can use a personal token from `/tokens/` instead. The user
+picks an access level, a label and a lifetime (8 hours to 7 days, capped by
+`PERSONAL_TOKEN_MAX_TTL`), confirms on Canvas, and is shown the token once:
+
+```python
+from canvasapi import Canvas
+
+canvas = Canvas("https://your-proxy-host", token)
+```
+
+There is no separate trust path behind this. Each tier gets one built-in app,
+owned by a disabled `personal-tokens` user and created on first use, whose
+redirect URI is the proxy's own `/tokens/callback`; the token comes out of the
+same consent screen, Canvas flow, PKCE check and grant as any other app's, and
+the tier's path and method rules apply to it as usual. The tokens cannot be
+refreshed. Revoking the last live one revokes the Canvas token at once, and
+`prune_expired` does the same for grants whose tokens have all lapsed.
+
+All of a tier's personal tokens share that one app, and so share its
+per-app rate limit.
+
 ---
 
 ## Security properties
