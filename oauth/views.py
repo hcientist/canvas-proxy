@@ -348,23 +348,15 @@ def canvas_callback(request):
             auth_request.client_state,
         )
 
-    canvas_user = payload.get("user") or {}
     with transaction.atomic():
-        grant = CanvasGrant(
+        # Reuses the user's existing grant for this app, if any, so repeat
+        # authorizations don't pile up live tokens in Canvas.
+        grant, superseded = CanvasGrant.record_authorization(
             app=app,
-            tier=None if app.is_external else tier,
-            canvas_user_id=str(canvas_user.get("id") or ""),
-            canvas_user_name=str(canvas_user.get("name") or "")[:255],
-            canvas_global_id=str(canvas_user.get("global_id") or ""),
-            scopes=[] if app.is_external else list(tier.scopes or []),
+            tier=tier,
+            canvas_user=payload.get("user") or {},
+            payload=payload,
         )
-        if app.is_external:
-            # Identity was the only thing needed. Hand the token straight back
-            # so the proxy never holds Canvas access it has no use for.
-            client.revoke(payload["access_token"])
-        else:
-            grant.store_canvas_payload(payload)
-        grant.save()
 
         raw_code = AuthorizationCode.issue(
             app=app,
@@ -374,6 +366,11 @@ def canvas_callback(request):
             method=auth_request.code_challenge_method,
         )
         _consume(auth_request)
+
+    # Outside the transaction: these tokens are no longer stored anywhere, so
+    # a failed revoke here can't leave a grant pointing at a dead token.
+    for old_token in superseded:
+        client.revoke(old_token)
 
     params = {"code": raw_code}
     if auth_request.client_state:

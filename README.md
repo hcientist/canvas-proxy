@@ -430,6 +430,14 @@ describes the app that was approved.
 Refresh tokens rotate on every use. Replaying either one is treated as evidence
 of a leak: the whole Canvas grant is revoked, upstream as well as locally.
 
+**One Canvas token per user per app.** Canvas lists every live token as its own
+row under the user's Approved Integrations. When a user authorizes an app they
+have already authorized, the fresh Canvas token replaces the old one on their
+existing grant and the old one is revoked; proxy tokens issued earlier (on
+another device, say) keep working. Apps sharing a tier each hold their own
+token, so a user sees one row per app, all labelled with the tier's developer
+key name.
+
 **At rest.** Canvas tokens and developer-key secrets are Fernet-encrypted.
 Proxy-issued tokens are stored only as HMAC digests keyed by `SECRET_KEY`, so a
 database dump yields no usable credential. Client secrets go through Django's
@@ -460,7 +468,9 @@ docker compose exec -T canvas-proxy python manage.py prune_expired
 ```
 
 Deletes spent authorization state, long-dead tokens, and request logs past
-`REQUEST_LOG_RETENTION_DAYS`. Dead refresh tokens are kept 7 days so replay
+`REQUEST_LOG_RETENTION_DAYS`. Also revokes, at Canvas, any grant left with no
+usable or refreshable proxy token, so abandoned authorizations drop out of
+users' Approved Integrations. Dead refresh tokens are kept 7 days so replay
 detection still has something to match.
 
 Two things worth knowing:

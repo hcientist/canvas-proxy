@@ -1,8 +1,10 @@
 import base64
 import hashlib
+from io import StringIO
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
+from django.core.management import call_command
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -257,6 +259,106 @@ class CanvasCallbackTests(OAuthFlowTestCase):
             {"error": "access_denied", "state": auth_request.proxy_state},
         )
         self.assertIn("error=access_denied", response["Location"])
+
+
+class ReauthorizationTests(OAuthFlowTestCase):
+    """A user authorizing the same app again must not leave a second live
+    Canvas token behind: each one is a row in their Approved Integrations."""
+
+    SECOND_PAYLOAD = {
+        **CANVAS_TOKEN_PAYLOAD,
+        "access_token": "canvas-access-token-2",
+        "refresh_token": "canvas-refresh-token-2",
+    }
+
+    def authorize_again(self, payload=None):
+        self.start_authorization()
+        auth_request = AuthorizationRequest.objects.latest("created_at")
+        self.consent(auth_request)
+        with mock.patch.object(client, "revoke", return_value=True) as revoke:
+            response, _ = self.complete_canvas_callback(
+                auth_request, payload or dict(self.SECOND_PAYLOAD)
+            )
+        code = parse_qs(urlsplit(response["Location"]).query)["code"][0]
+        return code, revoke
+
+    def test_reauthorizing_reuses_the_grant_and_revokes_the_old_canvas_token(self):
+        self.issued_token()
+        first = CanvasGrant.objects.get()
+
+        _, revoke = self.authorize_again()
+
+        self.assertEqual(CanvasGrant.objects.count(), 1)
+        grant = CanvasGrant.objects.get()
+        self.assertEqual(grant.pk, first.pk)
+        self.assertEqual(grant.access_token, "canvas-access-token-2")
+        self.assertEqual(grant.refresh_token, "canvas-refresh-token-2")
+        revoke.assert_called_once_with("canvas-access-token")
+
+    def test_tokens_from_the_earlier_authorization_keep_working(self):
+        earlier = self.issued_token()
+        code, _ = self.authorize_again()
+        self.assertEqual(self.exchange(code).status_code, 200)
+
+        refreshed = self.client.post(
+            reverse("oauth:token"),
+            {
+                "grant_type": "refresh_token",
+                "client_id": self.app.client_id,
+                "client_secret": self.secret,
+                "refresh_token": earlier["refresh_token"],
+            },
+        )
+        self.assertEqual(refreshed.status_code, 200)
+        self.assertTrue(CanvasGrant.objects.get().is_active)
+
+    def test_a_different_user_gets_their_own_grant(self):
+        self.issued_token()
+        other = {**self.SECOND_PAYLOAD, "user": {"id": 999, "name": "Grace"}}
+        _, revoke = self.authorize_again(other)
+        self.assertEqual(CanvasGrant.objects.filter(revoked_at__isnull=True).count(), 2)
+        revoke.assert_not_called()
+
+    def test_another_app_on_the_same_tier_is_left_alone(self):
+        self.issued_token()
+        other_app = make_app(self.owner, self.tier, name="Other app")
+        CanvasGrant.objects.update(app=other_app)
+
+        _, revoke = self.authorize_again()
+        self.assertEqual(CanvasGrant.objects.filter(revoked_at__isnull=True).count(), 2)
+        revoke.assert_not_called()
+
+    def test_a_revoked_grant_is_not_revived(self):
+        self.issued_token()
+        with mock.patch.object(client, "revoke", return_value=True):
+            CanvasGrant.objects.get().revoke()
+
+        self.authorize_again()
+        self.assertEqual(CanvasGrant.objects.count(), 2)
+        self.assertEqual(CanvasGrant.objects.filter(revoked_at__isnull=True).count(), 1)
+
+    def test_leftover_duplicate_grants_are_folded_together(self):
+        # Two live grants for one user and app, as earlier versions created.
+        earlier = self.issued_token()
+        self.start_authorization()
+        auth_request = AuthorizationRequest.objects.latest("created_at")
+        CanvasGrant.objects.update(canvas_user_id="placeholder")
+        self.consent(auth_request)
+        self.complete_canvas_callback(auth_request)
+        CanvasGrant.objects.update(canvas_user_id="4321")
+        self.assertEqual(CanvasGrant.objects.filter(revoked_at__isnull=True).count(), 2)
+
+        _, revoke = self.authorize_again()
+
+        live = CanvasGrant.objects.filter(revoked_at__isnull=True)
+        self.assertEqual(live.count(), 1)
+        self.assertEqual(live.get().access_token, "canvas-access-token-2")
+        # Both old Canvas tokens are handed back, and the older grant's proxy
+        # tokens moved over rather than dying with it.
+        self.assertEqual(revoke.call_count, 2)
+        token = ProxyToken.lookup_access(earlier["access_token"])
+        self.assertEqual(token.grant_id, live.get().pk)
+        self.assertTrue(token.is_live)
 
 
 class TokenEndpointTests(OAuthFlowTestCase):
@@ -584,3 +686,68 @@ class MetadataTests(OAuthFlowTestCase):
     def test_well_known_alias(self):
         response = self.client.get("/.well-known/oauth-authorization-server")
         self.assertEqual(response.status_code, 200)
+
+
+class PruneOrphanedGrantsTests(OAuthFlowTestCase):
+    """prune_expired hands back Canvas tokens no app can reach any more."""
+
+    def prune(self):
+        with mock.patch.object(client, "revoke", return_value=True) as revoke:
+            call_command("prune_expired", stdout=StringIO())
+        return revoke
+
+    def age_grants(self, days=2):
+        CanvasGrant.objects.update(
+            created_at=timezone.now() - timezone.timedelta(days=days)
+        )
+
+    def test_a_grant_whose_tokens_have_all_expired_is_revoked(self):
+        self.issued_token()
+        self.age_grants()
+        past = timezone.now() - timezone.timedelta(seconds=1)
+        ProxyToken.objects.update(expires_at=past, refresh_expires_at=past)
+
+        revoke = self.prune()
+
+        revoke.assert_called_once_with("canvas-access-token")
+        self.assertFalse(CanvasGrant.objects.get().is_active)
+
+    def test_a_grant_with_a_refreshable_token_is_kept(self):
+        self.issued_token()
+        self.age_grants()
+        ProxyToken.objects.update(expires_at=timezone.now() - timezone.timedelta(seconds=1))
+
+        self.prune().assert_not_called()
+        self.assertTrue(CanvasGrant.objects.get().is_active)
+
+    def test_a_new_grant_awaiting_its_code_exchange_is_kept(self):
+        self.authorized_code()
+        self.prune().assert_not_called()
+        self.assertTrue(CanvasGrant.objects.get().is_active)
+
+    def test_an_old_grant_with_a_pending_code_is_kept(self):
+        # A reused grant keeps its original created_at.
+        self.authorized_code()
+        self.age_grants()
+        self.prune().assert_not_called()
+        self.assertTrue(CanvasGrant.objects.get().is_active)
+
+    def test_an_abandoned_grant_is_revoked(self):
+        self.authorized_code()
+        self.age_grants()
+        AuthorizationCode.objects.update(
+            expires_at=timezone.now() - timezone.timedelta(seconds=1)
+        )
+        self.prune().assert_called_once()
+        self.assertFalse(CanvasGrant.objects.get().is_active)
+
+    def test_dry_run_revokes_nothing(self):
+        self.authorized_code()
+        self.age_grants()
+        AuthorizationCode.objects.update(
+            expires_at=timezone.now() - timezone.timedelta(seconds=1)
+        )
+        with mock.patch.object(client, "revoke") as revoke:
+            call_command("prune_expired", "--dry-run", stdout=StringIO())
+        revoke.assert_not_called()
+        self.assertTrue(CanvasGrant.objects.get().is_active)

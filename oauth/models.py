@@ -106,6 +106,69 @@ class CanvasGrant(models.Model):
     def __str__(self):
         return f"{self.app.name} / canvas user {self.canvas_user_id}"
 
+    @classmethod
+    def record_authorization(cls, app, tier, canvas_user, payload):
+        """Bind a completed Canvas authorization to this app and user.
+
+        Every Canvas token shows as its own row under the user's Approved
+        Integrations, so a user who authorizes the same app again must not get
+        a second live token. If they already hold an active grant for the app,
+        the fresh token replaces the old one on that grant, and the proxy
+        tokens already issued against it keep working (another device, say).
+        Any further active grants for the pair, left over from before this
+        rule, are folded into it the same way.
+
+        Must run inside a transaction. Returns ``(grant, superseded)``, where
+        ``superseded`` lists the Canvas access tokens no longer referenced by
+        any grant. The caller revokes them at Canvas once the transaction has
+        committed, so a rollback never leaves a grant holding a dead token.
+        """
+        canvas_user_id = str(canvas_user.get("id") or "")
+        identity = {
+            "tier": None if app.is_external else tier,
+            "canvas_user_id": canvas_user_id,
+            "canvas_user_name": str(canvas_user.get("name") or "")[:255],
+            "canvas_global_id": str(canvas_user.get("global_id") or ""),
+            "scopes": [] if app.is_external else list(tier.scopes or []),
+        }
+
+        existing = []
+        if canvas_user_id:
+            # Without a user id there is nothing safe to match on.
+            existing = list(
+                cls.objects.select_for_update()
+                .filter(app=app, canvas_user_id=canvas_user_id, revoked_at__isnull=True)
+                .order_by("-created_at")
+            )
+
+        superseded = [g.access_token for g in existing if g.holds_canvas_token]
+
+        if existing:
+            grant, extras = existing[0], existing[1:]
+            for extra in extras:
+                extra.tokens.update(grant=grant)
+                extra.auth_codes.update(grant=grant)
+                # Its Canvas token is already in `superseded`; don't revoke twice.
+                extra.revoke(at_canvas=False)
+            for field, value in identity.items():
+                setattr(grant, field, value)
+        else:
+            grant = cls(app=app, **identity)
+
+        if app.is_external:
+            # Identity was the only thing needed; the caller hands this token
+            # straight back, so the grant never holds Canvas access.
+            grant.access_token_encrypted = ""
+            grant.refresh_token_encrypted = ""
+            grant.access_token_expires_at = None
+            superseded.append(payload["access_token"])
+        else:
+            # A fresh authorization always carries a refresh token, so nothing
+            # from the replaced token pair survives.
+            grant.store_canvas_payload(payload)
+        grant.save()
+        return grant, superseded
+
     @property
     def is_active(self):
         return self.revoked_at is None

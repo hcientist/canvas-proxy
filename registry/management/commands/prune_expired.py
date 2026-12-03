@@ -1,11 +1,43 @@
-"""Delete spent OAuth state and aged-out audit rows. Run from cron, daily."""
+"""Delete spent OAuth state and aged-out audit rows. Run from cron, daily.
+
+Also revokes grants no app can reach any more, so their Canvas tokens stop
+showing under the user's Approved Integrations.
+"""
 
 from django.conf import settings
 from django.core.management.base import BaseCommand
+from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 
 from gateway.models import RequestLog
-from oauth.models import AuthorizationCode, AuthorizationRequest, ProxyToken
+from oauth.models import AuthorizationCode, AuthorizationRequest, CanvasGrant, ProxyToken
+
+# A grant this new may still be waiting for its authorization code to be
+# exchanged, so it is left alone even if it has no tokens yet.
+ORPHAN_GRACE = timezone.timedelta(days=1)
+
+
+def orphaned_grants(now):
+    """Active grants with no proxy token that is still usable or refreshable."""
+    # A reused grant keeps its old created_at, so a pending code is checked too.
+    pending_code = AuthorizationCode.objects.filter(
+        grant=OuterRef("pk"), consumed_at__isnull=True, expires_at__gt=now
+    )
+    usable_token = ProxyToken.objects.filter(
+        grant=OuterRef("pk"), revoked_at__isnull=True
+    ).filter(
+        Q(expires_at__gt=now)
+        | Q(refresh_expires_at__isnull=True)
+        | Q(refresh_expires_at__gt=now)
+    )
+    return (
+        CanvasGrant.objects.filter(
+            revoked_at__isnull=True, created_at__lt=now - ORPHAN_GRACE
+        )
+        .exclude(Exists(usable_token))
+        .exclude(Exists(pending_code))
+        .select_related("tier")
+    )
 
 
 class Command(BaseCommand):
@@ -26,6 +58,14 @@ class Command(BaseCommand):
         # detection still has something to match against.
         token_cutoff = now - timezone.timedelta(days=7)
         log_cutoff = now - timezone.timedelta(days=settings.REQUEST_LOG_RETENTION_DAYS)
+
+        orphans = list(orphaned_grants(now))
+        if not dry_run:
+            for grant in orphans:
+                grant.revoke(at_canvas=True)
+        if options["verbosity"] > 0:
+            verb = "would revoke" if dry_run else "revoked"
+            self.stdout.write(f"{verb} {len(orphans)} orphaned grants")
 
         targets = [
             ("authorization requests", AuthorizationRequest.objects.filter(expires_at__lt=now)),
