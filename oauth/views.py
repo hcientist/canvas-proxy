@@ -370,7 +370,7 @@ def canvas_callback(request):
     # Outside the transaction: these tokens are no longer stored anywhere, so
     # a failed revoke here can't leave a grant pointing at a dead token.
     for old_token in superseded:
-        client.revoke(old_token)
+        old_token.revoke()
 
     params = {"code": raw_code}
     if auth_request.client_state:

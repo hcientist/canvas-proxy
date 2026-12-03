@@ -497,6 +497,21 @@ usable or refreshable proxy token, so abandoned authorizations drop out of
 users' Approved Integrations. Dead refresh tokens are kept 7 days so replay
 detection still has something to match.
 
+A Canvas access token can only be revoked while it is still valid, so an
+expired one is refreshed first and the fresh token revoked; otherwise Canvas
+answers 401 and the integration stays listed.
+
+Once, after upgrading from a version that let re-authorizations pile up, fold
+each user's duplicate grants for an app into the newest one:
+
+```bash
+docker compose exec -T canvas-proxy python manage.py fold_duplicate_grants --dry-run
+docker compose exec -T canvas-proxy python manage.py fold_duplicate_grants
+```
+
+Proxy tokens issued against the older grants move onto the kept one and keep
+working; the older Canvas tokens are revoked.
+
 Two things worth knowing:
 
 - `RATE_LIMIT_PER_MINUTE` uses the Django cache. The default LocMemCache is

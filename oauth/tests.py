@@ -751,3 +751,73 @@ class PruneOrphanedGrantsTests(OAuthFlowTestCase):
             call_command("prune_expired", "--dry-run", stdout=StringIO())
         revoke.assert_not_called()
         self.assertTrue(CanvasGrant.objects.get().is_active)
+
+    def test_an_expired_canvas_token_is_refreshed_before_revoking(self):
+        # Canvas answers 401 to a revocation made with an expired token.
+        self.issued_token()
+        self.age_grants()
+        past = timezone.now() - timezone.timedelta(seconds=1)
+        ProxyToken.objects.update(expires_at=past, refresh_expires_at=past)
+        CanvasGrant.objects.update(access_token_expires_at=past)
+
+        with mock.patch.object(
+            client, "refresh_token", return_value={"access_token": "fresh-token"}
+        ) as refresh:
+            revoke = self.prune()
+
+        refresh.assert_called_once()
+        self.assertEqual(refresh.call_args.kwargs["refresh_token_value"], "canvas-refresh-token")
+        revoke.assert_called_once_with("fresh-token")
+
+
+class FoldDuplicateGrantsTests(OAuthFlowTestCase):
+    """fold_duplicate_grants retires grants made before reauthorization reused them."""
+
+    def make_grant(self, canvas_user_id="4321", access="canvas-access-token", age_days=0):
+        grant = CanvasGrant.objects.create(
+            app=self.app, tier=self.tier, canvas_user_id=canvas_user_id
+        )
+        grant.store_canvas_payload(
+            {"access_token": access, "refresh_token": f"{access}-refresh", "expires_in": 3600}
+        )
+        grant.save()
+        CanvasGrant.objects.filter(pk=grant.pk).update(
+            created_at=timezone.now() - timezone.timedelta(days=age_days)
+        )
+        _, raw, _ = ProxyToken.issue(grant)
+        return grant, raw
+
+    def fold(self, *args):
+        with mock.patch.object(client, "revoke", return_value=True) as revoke:
+            call_command("fold_duplicate_grants", *args, stdout=StringIO())
+        return revoke
+
+    def test_older_grants_fold_into_the_newest(self):
+        old, old_raw = self.make_grant(access="oldest", age_days=3)
+        mid, _ = self.make_grant(access="middle", age_days=2)
+        new, _ = self.make_grant(access="newest", age_days=1)
+
+        revoke = self.fold()
+
+        self.assertCountEqual(
+            [c.args[0] for c in revoke.call_args_list], ["oldest", "middle"]
+        )
+        self.assertEqual(
+            list(CanvasGrant.objects.filter(revoked_at__isnull=True)), [new]
+        )
+        # Tokens issued against the old grants keep working on the kept one.
+        moved = ProxyToken.lookup_access(old_raw)
+        self.assertEqual(moved.grant, new)
+        self.assertTrue(moved.is_live)
+
+    def test_other_users_and_single_grants_are_left_alone(self):
+        self.make_grant(canvas_user_id="1", age_days=2)
+        self.make_grant(canvas_user_id="2", age_days=1)
+        self.fold().assert_not_called()
+        self.assertEqual(CanvasGrant.objects.filter(revoked_at__isnull=True).count(), 2)
+
+    def test_dry_run_changes_nothing(self):
+        self.make_grant(age_days=2)
+        self.make_grant(age_days=1)
+        self.fold("--dry-run").assert_not_called()
+        self.assertEqual(CanvasGrant.objects.filter(revoked_at__isnull=True).count(), 2)
