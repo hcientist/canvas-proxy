@@ -12,13 +12,50 @@ Three kinds of credential live here:
 
 import base64
 import hashlib
+import logging
 import uuid
+from dataclasses import dataclass
 
 from django.conf import settings
 from django.db import models
 from django.utils import timezone
 
 from canvasclient import client, crypto
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class CanvasToken:
+    """A Canvas token pair taken off a grant, kept long enough to revoke it."""
+
+    access_token: str
+    refresh_token: str = ""
+    expires_at: object = None
+    tier: object = None
+
+    def revoke(self):
+        """Revoke at Canvas, refreshing first if the access token has expired.
+
+        Canvas authenticates the revocation with the token being revoked, so an
+        expired access token gets a 401 and the integration stays listed under
+        the user's Approved Integrations. The refresh token outlives it, so swap
+        it for a live access token and revoke that instead.
+        """
+        access_token = self.access_token
+        stale = self.expires_at and timezone.now() >= self.expires_at - timezone.timedelta(
+            seconds=120
+        )
+        if stale and self.refresh_token and self.tier:
+            try:
+                access_token = client.refresh_token(
+                    client_id=self.tier.canvas_client_id,
+                    client_secret=self.tier.canvas_client_secret,
+                    refresh_token_value=self.refresh_token,
+                )["access_token"]
+            except client.CanvasError as exc:
+                logger.warning("Could not refresh a Canvas token to revoke it: %s", exc)
+        return client.revoke(access_token)
 
 
 class AuthorizationRequest(models.Model):
@@ -119,8 +156,8 @@ class CanvasGrant(models.Model):
         rule, are folded into it the same way.
 
         Must run inside a transaction. Returns ``(grant, superseded)``, where
-        ``superseded`` lists the Canvas access tokens no longer referenced by
-        any grant. The caller revokes them at Canvas once the transaction has
+        ``superseded`` lists the `CanvasToken`s no longer referenced by any
+        grant. The caller revokes them at Canvas once the transaction has
         committed, so a rollback never leaves a grant holding a dead token.
         """
         canvas_user_id = str(canvas_user.get("id") or "")
@@ -141,15 +178,12 @@ class CanvasGrant(models.Model):
                 .order_by("-created_at")
             )
 
-        superseded = [g.access_token for g in existing if g.holds_canvas_token]
-
+        superseded = []
         if existing:
-            grant, extras = existing[0], existing[1:]
-            for extra in extras:
-                extra.tokens.update(grant=grant)
-                extra.auth_codes.update(grant=grant)
-                # Its Canvas token is already in `superseded`; don't revoke twice.
-                extra.revoke(at_canvas=False)
+            grant = existing[0]
+            if grant.holds_canvas_token:
+                superseded.append(grant.canvas_token())
+            superseded += cls.fold(grant, existing[1:])
             for field, value in identity.items():
                 setattr(grant, field, value)
         else:
@@ -161,13 +195,30 @@ class CanvasGrant(models.Model):
             grant.access_token_encrypted = ""
             grant.refresh_token_encrypted = ""
             grant.access_token_expires_at = None
-            superseded.append(payload["access_token"])
+            superseded.append(CanvasToken(payload["access_token"]))
         else:
             # A fresh authorization always carries a refresh token, so nothing
             # from the replaced token pair survives.
             grant.store_canvas_payload(payload)
         grant.save()
         return grant, superseded
+
+    @classmethod
+    def fold(cls, grant, extras):
+        """Move the extras' proxy tokens and codes onto ``grant``, then retire them.
+
+        Anything already issued against an extra keeps working, now backed by
+        ``grant``'s Canvas token. Must run inside a transaction; returns the
+        extras' `CanvasToken`s for the caller to revoke after commit.
+        """
+        superseded = []
+        for extra in extras:
+            if extra.holds_canvas_token:
+                superseded.append(extra.canvas_token())
+            extra.tokens.update(grant=grant)
+            extra.auth_codes.update(grant=grant)
+            extra.revoke(at_canvas=False)
+        return superseded
 
     @property
     def is_active(self):
@@ -184,6 +235,14 @@ class CanvasGrant(models.Model):
     @property
     def refresh_token(self):
         return crypto.decrypt(self.refresh_token_encrypted)
+
+    def canvas_token(self):
+        return CanvasToken(
+            access_token=self.access_token,
+            refresh_token=self.refresh_token if self.refresh_token_encrypted else "",
+            expires_at=self.access_token_expires_at,
+            tier=self.tier,
+        )
 
     def store_canvas_payload(self, payload):
         """Persist the token fields from a Canvas token response."""
@@ -234,7 +293,7 @@ class CanvasGrant(models.Model):
         # External-app grants never held a Canvas token, so there is nothing
         # upstream to revoke -- only the proxy tokens issued against this row.
         if at_canvas and self.access_token_encrypted:
-            client.revoke(self.access_token)
+            self.canvas_token().revoke()
         self.revoked_at = timezone.now()
         self.access_token_encrypted = ""
         self.refresh_token_encrypted = ""
