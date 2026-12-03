@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Personal token created{% endblock %}
+{% block content %}
+<h1>Personal token created</h1>
+<p class="lede">
+  Copy it now. It is not stored here and will not be shown again.
+</p>
+
+<div class="panel">
+  <div class="secret">{{ access_token }}</div>
+  <dl class="kv" style="margin-top:16px">
+    <dt>Label</dt><dd>{{ token.label|default:"—" }}</dd>
+    <dt>Access level</dt><dd>{{ token.grant.tier.name }}</dd>
+    <dt>Expires</dt><dd>{{ token.expires_at|date:"M j, Y, H:i T" }}</dd>
+  </dl>
+</div>
+
+<h2>Using it</h2>
+<div class="panel">
+  <p class="small">With <code>canvasapi</code>, use this host as the Canvas URL:</p>
+  <pre><code>from canvasapi import Canvas
+
+canvas = Canvas("{{ proxy_base_url }}", TOKEN)</code></pre>
+  <p class="small">Or with any HTTP client:</p>
+  <pre><code>curl {{ proxy_base_url }}/api/v1/users/self/profile \
+  -H "Authorization: Bearer $TOKEN"</code></pre>
+  <p class="small muted" style="margin-bottom:0">
+    Calls outside this access level are refused with a 403, even where your own
+    Canvas permissions would allow them.
+  </p>
+</div>
+
+<a class="btn" href="{% url 'personal:index' %}">Back to personal tokens</a>
+{% endblock %}
