@@ -38,7 +38,7 @@ class Command(BaseCommand):
         for pair in pairs:
             with transaction.atomic():
                 grants = list(
-                    CanvasGrant.objects.select_for_update()
+                    CanvasGrant.objects.select_for_update(of=("self",))
                     .filter(
                         app_id=pair["app_id"],
                         canvas_user_id=pair["canvas_user_id"],
