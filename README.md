@@ -216,7 +216,7 @@ Defaults from `seed_tiers`:
 |---|---|---|
 | `auth_only` | `GET`, `HEAD` | own profile only |
 | `read_only` | `GET`, `HEAD` | exactly the key's scopes: profile, courses, enrolments, sections, files and downloads, modules, pages, planner, calendar and more |
-| `read_write` | `GET`, `HEAD`, `POST`, `PUT`, `DELETE` | everything `read_only` reaches, plus course and assignment writes and account-level course creation |
+| `read_write` | `GET`, `HEAD`, `POST`, `PUT`, `DELETE` | everything `read_only` reaches, plus course and assignment writes, submissions (including grading), group categories and group members, and account-level course creation |
 
 The `read_only` and `read_write` path rules are generated from each tier's
 scopes, one rule per scope, so the proxy allows exactly what the Canvas key
