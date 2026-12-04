@@ -215,8 +215,15 @@ Defaults from `seed_tiers`:
 | Tier | Methods | Reach |
 |---|---|---|
 | `auth_only` | `GET`, `HEAD` | own profile only |
-| `read_only` | `GET`, `HEAD` | profile, courses, enrolments, sections, avatars |
-| `read_write` | all | courses, assignments, enrolments; includes account-level course creation |
+| `read_only` | `GET`, `HEAD` | exactly the key's scopes: profile, courses, enrolments, sections, files and downloads, modules, pages, planner, calendar and more |
+| `read_write` | `GET`, `HEAD`, `POST`, `PUT`, `DELETE` | everything `read_only` reaches, plus course and assignment writes and account-level course creation |
+
+The `read_only` and `read_write` path rules are generated from each tier's
+scopes, one rule per scope, so the proxy allows exactly what the Canvas key
+does. Canvas file downloads (`/files/:id/download` and its course, group,
+user, assignment and assessment-question forms) sit outside `/api/`, and the
+proxy serves them at the same paths on its own host. See
+[docs/canvas_keys.md](docs/canvas_keys.md) for each key's scopes.
 
 Rules are editable per tier in the Django admin:
 
