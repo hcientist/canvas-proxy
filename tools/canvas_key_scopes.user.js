@@ -10,9 +10,8 @@
 
 /*
  * Adds a "Paste scopes" box to Canvas's API developer key form, just above the
- * scope checkboxes (it appears once *Enforce Scopes* is on). Paste scopes in
- * the format of docs/new_scopes.txt, one `url:GET|/api/v1/...` per line, and
- * click "Tick these scopes". The script then ticks exactly those boxes in the
+ * scope checkboxes (it appears once *Enforce Scopes* is on). Paste scopes,
+ * one `url:GET|/api/v1/...` per line, and click "Tick these scopes". The script then ticks exactly those boxes in the
  * form, the same as clicking each one, and unticks any others. Review, then
  * click the form's own Save. Nothing is saved until you do.
  *

@@ -80,8 +80,8 @@ checkboxes, and ticks the boxes for you.
    editing an existing key. Fill in every field as described above, including
    *Enforce Scopes* and *Allow Include Parameters*.
 3. Paste the tier's scopes into **Paste scopes**: one `url:GET|/api/v1/…` per
-   line, as in `docs/new_scopes.txt`, or that tier's section of this page
-   (the scope tables' `\|` escapes are handled).
+   line, or paste that tier's section of this page as-is (the scope tables'
+   `\|` escapes are handled).
 4. Click **Tick these scopes** and wait for it to finish; the box shows its
    progress. It ticks exactly the pasted scopes and unticks every other box.
    When it's done it lists any pasted scope that has no box in the form, which
@@ -185,19 +185,18 @@ avatars. No writes.
 
 ### New scopes requested Dec 2026
 
-These scopes were requested for the `read_only` key in December 2026. They
-come from `docs/new_scopes.txt`, minus the four the `read_only` key already
-has (listed above). Three of these are also on the `read_write` key. They are
-all `GET`. They are in `READ_ONLY_SCOPES` in `seed_tiers.py`, and the tier's
+These scopes were requested for the `read_only` key in December 2026, apart
+from four the key already had (listed above). Three of these are also on the
+`read_write` key. They are all `GET`. They are in `READ_ONLY_SCOPES` in `seed_tiers.py`, and the tier's
 path rules are generated from them.
 
 The six file download scopes (`/files/:file_id/download` and the like) are
 outside `/api`; see [File downloads](#file-downloads) for how the proxy serves
 them.
 
-`new_scopes.txt` has no group labels. The Canvas group column is inferred from
-the order of the list and the API each path belongs to, so check the names
-against the scope picker in Canvas.
+The request didn't name scope groups. The Canvas group column is inferred
+from the API each path belongs to, so check the names against the scope picker
+in Canvas.
 
 **Scopes (139):**
 
