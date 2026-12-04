@@ -350,8 +350,8 @@ creating courses at the account level.
 > **Canvas admin:** on this key, after turning on *Enforce Scopes*, also tick
 > **Allow Include Parameters**, as for the `read_only` key.
 
-**Scopes (153):** every `read_only` scope (the 6 original scopes plus the 139
-requested in Dec 2026, 145 in all), plus these 8. In `seed_tiers.py` the list
+**Scopes (159):** every `read_only` scope (the 6 original scopes plus the 139
+requested in Dec 2026, 145 in all), plus these 14. In `seed_tiers.py` the list
 is built as `READ_ONLY_SCOPES + [...]`, so adding a scope to `read_only` adds it
 here too.
 
@@ -365,6 +365,12 @@ here too.
 | Assignments | `url:POST\|/api/v1/courses/:course_id/assignments` |
 | Assignments | `url:PUT\|/api/v1/courses/:course_id/assignments/:id` |
 | Assignments | `url:DELETE\|/api/v1/courses/:course_id/assignments/:id` |
+| Submissions | `url:GET\|/api/v1/courses/:course_id/assignments/:assignment_id/submissions` |
+| Submissions | `url:GET\|/api/v1/courses/:course_id/assignments/:assignment_id/submissions/:user_id` |
+| Submissions | `url:PUT\|/api/v1/courses/:course_id/assignments/:assignment_id/submissions/:user_id` |
+| Group Categories | `url:GET\|/api/v1/group_categories/:group_category_id` |
+| Group Categories | `url:GET\|/api/v1/group_categories/:group_category_id/groups` |
+| Groups | `url:GET\|/api/v1/groups/:group_id/users` |
 
 **Proxy rules:**
 
