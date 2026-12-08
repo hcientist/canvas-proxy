@@ -49,7 +49,8 @@ TIERS = [
         "sort_order": 20,
         "description": (
             "Read access to the signed-in user's profile, courses, "
-            "enrolments, sections and avatars. No writes of any kind."
+            "favorite courses, enrolments, sections and avatars. "
+            "No writes of any kind."
         ),
         "allowed_methods": ["GET", "HEAD"],
         "path_rules": [
@@ -71,6 +72,7 @@ TIERS = [
             "url:GET|/api/v1/courses/:course_id/sections",
             "url:GET|/api/v1/users/:user_id/avatars",
             "url:GET|/api/v1/users/:user_id/profile",
+            "url:GET|/api/v1/users/self/favorites/courses",
         ],
         "allow_masquerade": False,
     },

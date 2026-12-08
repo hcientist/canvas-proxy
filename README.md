@@ -433,6 +433,13 @@ from canvasapi import Canvas
 canvas = Canvas("https://your-proxy-host", token)
 ```
 
+[`docs/examples/favorite_courses.py`](docs/examples/favorite_courses.py) is a
+complete example: it lists the user's favorite courses with a Read-only token.
+A personal token carries only the Canvas scopes its tier requests, so some
+`canvasapi` helpers fail with "Insufficient scopes": `get_current_user()`, for
+one, fetches `/users/self`, which no tier requests. The example shows a way
+round that.
+
 There is no separate trust path behind this. Each tier gets one built-in app,
 owned by a disabled `personal-tokens` user and created on first use, whose
 redirect URI is the proxy's own `/tokens/callback`; the token comes out of the
