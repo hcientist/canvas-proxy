@@ -11,7 +11,12 @@ from django.utils import timezone
 
 from canvasclient import client
 from gateway.tests import FakeUpstream
-from oauth.models import AuthorizationRequest, CanvasGrant, ProxyToken
+from oauth.models import (
+    AuthorizationRequest,
+    CanvasGrant,
+    PersonalTokenAccess,
+    ProxyToken,
+)
 from registry.models import ProxyApp
 from registry.tests import make_tier, make_user
 
@@ -220,3 +225,139 @@ class PersonalTokenListTests(PersonalTokenTestCase):
             call_command("prune_expired", stdout=StringIO())
         token.grant.refresh_from_db()
         self.assertFalse(token.grant.is_active)
+
+
+class PersonalTokenApprovalTests(PersonalTokenTestCase):
+    def setUp(self):
+        super().setUp()
+        self.tier.personal_tokens_need_approval = True
+        self.tier.save()
+
+    def post_create(self, **extra):
+        data = {"label": "x", "tier": self.tier.pk, "lifetime": 8 * 3600}
+        data.update(extra)
+        return self.client.post(reverse("personal:create"), data)
+
+    def test_a_gated_tier_files_a_request_instead_of_starting_the_flow(self):
+        response = self.post_create(reason="grading my sections")
+        self.assertRedirects(response, reverse("personal:index"))
+        access = PersonalTokenAccess.objects.get()
+        self.assertEqual(access.status, PersonalTokenAccess.Status.PENDING)
+        self.assertEqual(access.reason, "grading my sections")
+        self.assertFalse(AuthorizationRequest.objects.exists())
+
+    def test_a_reason_is_required(self):
+        response = self.post_create()
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(PersonalTokenAccess.objects.exists())
+
+    def test_asking_twice_while_pending_is_refused(self):
+        self.post_create(reason="r")
+        response = self.post_create(reason="again")
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(PersonalTokenAccess.objects.get().reason, "r")
+
+    def test_once_approved_the_flow_issues_a_token(self):
+        self.post_create(reason="r")
+        PersonalTokenAccess.objects.get().approve(make_user("admin", is_staff=True))
+        raw = self.raw_token(self.request_token())
+        self.assertTrue(ProxyToken.lookup_access(raw).is_live)
+
+    def test_staff_need_no_approval(self):
+        self.user.is_staff = True
+        self.user.save()
+        raw = self.raw_token(self.request_token())
+        self.assertTrue(ProxyToken.lookup_access(raw).is_live)
+        self.assertFalse(PersonalTokenAccess.objects.exists())
+
+    def test_approval_withdrawn_mid_flow_yields_no_token(self):
+        self.post_create(reason="r")
+        access = PersonalTokenAccess.objects.get()
+        access.approve(make_user("admin", is_staff=True))
+        response = self.post_create()
+        self.client.get(response["Location"])
+        auth_request = AuthorizationRequest.objects.latest("created_at")
+        self.client.post(
+            reverse("oauth:confirm", args=[auth_request.id]), {"decision": "allow"}
+        )
+        with mock.patch.object(
+            client, "exchange_code", return_value=dict(CANVAS_TOKEN_PAYLOAD)
+        ):
+            response = self.client.get(
+                reverse("accounts:canvas_callback"),
+                {"code": "canvas-code", "state": auth_request.proxy_state},
+            )
+        access.reject(make_user("admin2", is_staff=True))
+        callback = urlsplit(response["Location"])
+        response = self.client.get(f"{callback.path}?{callback.query}")
+        self.assertRedirects(response, reverse("personal:index"))
+        self.assertFalse(ProxyToken.objects.exists())
+
+    def test_withdrawing_approval_revokes_live_tokens(self):
+        self.post_create(reason="r")
+        access = PersonalTokenAccess.objects.get()
+        access.approve(make_user("admin", is_staff=True))
+        self.request_token()
+        with mock.patch.object(client, "revoke") as canvas_revoke:
+            access.revoke(make_user("admin2", is_staff=True))
+        canvas_revoke.assert_called_once()
+        self.assertFalse(ProxyToken.objects.get().is_live)
+        self.assertFalse(CanvasGrant.objects.get().is_active)
+
+    def test_asking_again_after_rejection_reopens_the_request(self):
+        self.post_create(reason="first")
+        PersonalTokenAccess.objects.get().reject(make_user("admin", is_staff=True), "no")
+        self.post_create(reason="second")
+        access = PersonalTokenAccess.objects.get()
+        self.assertEqual(access.status, PersonalTokenAccess.Status.PENDING)
+        self.assertEqual(access.reason, "second")
+        self.assertEqual(access.notes, "")
+
+    def test_ungated_tiers_are_unaffected(self):
+        open_tier = make_tier(slug="read_only", name="Open")
+        response = self.client.post(
+            reverse("personal:create"),
+            {"label": "x", "tier": open_tier.pk, "lifetime": 8 * 3600},
+        )
+        self.assertTrue(response["Location"].startswith(reverse("oauth:authorize")))
+
+
+class PersonalTokenReviewTests(PersonalTokenTestCase):
+    def setUp(self):
+        super().setUp()
+        self.tier.personal_tokens_need_approval = True
+        self.tier.save()
+        self.access = PersonalTokenAccess.objects.create(
+            user=self.user, tier=self.tier, reason="grading"
+        )
+        self.staff = make_user("admin", is_staff=True)
+
+    def test_staff_see_requests_in_the_review_queue(self):
+        self.client.force_login(self.staff)
+        response = self.client.get(reverse("registry:review_queue"))
+        self.assertContains(response, "grading")
+        self.assertContains(response, "Review (1)")
+
+    def test_staff_approve_from_the_queue(self):
+        self.client.force_login(self.staff)
+        self.client.post(
+            reverse("registry:review_personal_access", args=[self.access.pk]),
+            {"decision": "approve", "notes": "ok"},
+        )
+        self.access.refresh_from_db()
+        self.assertEqual(self.access.status, PersonalTokenAccess.Status.APPROVED)
+        self.assertEqual(self.access.decided_by, self.staff)
+
+    def test_non_staff_cannot_decide(self):
+        response = self.client.post(
+            reverse("registry:review_personal_access", args=[self.access.pk]),
+            {"decision": "approve"},
+        )
+        self.assertEqual(response.status_code, 302)
+        self.access.refresh_from_db()
+        self.assertEqual(self.access.status, PersonalTokenAccess.Status.PENDING)
+
+    def test_the_user_sees_their_request_status(self):
+        response = self.client.get(reverse("personal:index"))
+        self.assertContains(response, "Pending")
+        self.assertContains(response, "(needs approval)")

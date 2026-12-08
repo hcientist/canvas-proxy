@@ -24,4 +24,9 @@ urlpatterns = [
     path("apps/<int:pk>/delete", views.app_delete, name="app_delete"),
     path("review/", views.review_queue, name="review_queue"),
     path("review/<int:pk>/", views.review_app, name="review_app"),
+    path(
+        "review/personal-tokens/<int:pk>/",
+        views.review_personal_access,
+        name="review_personal_access",
+    ),
 ]

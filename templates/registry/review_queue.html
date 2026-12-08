@@ -2,7 +2,7 @@
 {% block title %}Review queue{% endblock %}
 {% block content %}
 <h1>Review queue</h1>
-<p class="lede">Apps waiting on a decision before they can reach the Canvas API.</p>
+<p class="lede">Apps and personal token requests waiting on a decision before they can reach the Canvas API.</p>
 
 <div class="panel">
   {% if pending %}
@@ -39,6 +39,61 @@
           <td><code>{{ app.upstream_label }}</code></td>
           <td class="small">{{ app.updated_at }}</td>
           <td><a class="btn secondary small" href="{% url 'registry:review_app' app.pk %}">Review</a></td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+<h2>Personal token requests</h2>
+<p class="small muted">Users asking to create personal tokens on an access level that needs approval. Approval lasts until withdrawn and covers every token they create at that level.</p>
+<div class="panel">
+  {% if access_requests %}
+    <table>
+      <thead><tr><th>User</th><th>Access level</th><th>Reason</th><th>Requested</th><th></th></tr></thead>
+      <tbody>
+        {% for access in access_requests %}
+          <tr>
+            <td>{{ access.user.display_name }}</td>
+            <td>{{ access.tier.name }}</td>
+            <td class="small">{{ access.reason|linebreaksbr }}</td>
+            <td class="small">{{ access.requested_at }}</td>
+            <td>
+              <form method="post" action="{% url 'registry:review_personal_access' access.pk %}" style="margin:0">
+                {% csrf_token %}
+                <input type="text" name="notes" placeholder="Notes for the user (optional)">
+                <button class="btn small" type="submit" name="decision" value="approve">Approve</button>
+                <button class="btn secondary small" type="submit" name="decision" value="reject">Reject</button>
+              </form>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="empty" style="margin:0">No personal token requests are waiting.</p>
+  {% endif %}
+</div>
+
+{% if access_granted %}
+<h3>Approved for personal tokens</h3>
+<div class="panel">
+  <table>
+    <thead><tr><th>User</th><th>Access level</th><th>Approved by</th><th>When</th><th></th></tr></thead>
+    <tbody>
+      {% for access in access_granted %}
+        <tr>
+          <td>{{ access.user.display_name }}</td>
+          <td>{{ access.tier.name }}</td>
+          <td class="small">{{ access.decided_by.display_name|default:"—" }}</td>
+          <td class="small">{{ access.decided_at }}</td>
+          <td>
+            <form method="post" action="{% url 'registry:review_personal_access' access.pk %}" style="margin:0">
+              {% csrf_token %}
+              <button class="btn secondary small" type="submit" name="decision" value="revoke">Withdraw and revoke tokens</button>
+            </form>
+          </td>
         </tr>
       {% endfor %}
     </tbody>

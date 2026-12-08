@@ -444,6 +444,14 @@ refreshed. Revoking the last live one revokes the Canvas token at once, and
 All of a tier's personal tokens share that one app, and so share its
 per-app rate limit.
 
+A tier can require approval for personal tokens
+(`AccessTier.personal_tokens_need_approval`; on for Read/write). On such a
+tier, a user without approval who asks for a token files a request with a
+reason instead. Staff approve or reject it from the review queue or the admin.
+Approval is per user and tier and lasts until withdrawn, so an approved user
+creates tokens as on any other tier. Withdrawing it revokes that user's
+personal tokens on the tier, and their Canvas grant. Staff need no approval.
+
 ---
 
 ## Security properties
