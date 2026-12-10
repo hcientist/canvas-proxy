@@ -43,11 +43,32 @@
     {% endif %}
   </div>
 
+  {% if access_requests %}
+    <div class="panel">
+      <h2 style="margin-top:0">Access levels that need approval</h2>
+      <table>
+        <thead><tr><th>Access level</th><th>Status</th><th>Requested</th><th>Notes</th></tr></thead>
+        <tbody>
+          {% for access in access_requests %}
+            <tr>
+              <td>{{ access.tier.name }}</td>
+              <td><span class="badge {{ access.status }}">{{ access.get_status_display }}</span></td>
+              <td class="small">{{ access.requested_at|date:"M j, H:i" }}</td>
+              <td class="small">{{ access.notes|default:"—" }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+
   <div class="panel">
     <h2 style="margin-top:0">New token</h2>
     <p class="small muted">
       You will confirm on Canvas, as when authorizing an app. The token is shown
       once, cannot be refreshed, and only reaches what its access level allows.
+      Access levels marked “needs approval” file a request with a staff member
+      first; fill in <em>Why you need it</em> for those.
     </p>
     <form method="post" action="{% url 'personal:create' %}">
       {% csrf_token %}

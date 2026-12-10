@@ -7,6 +7,11 @@ system user, that goes through the same consent screen and Canvas flow as any
 registered app; only its redirect URI comes back here instead of to a third
 party, and this module swaps the code for a token on the user's behalf.
 
+Some tiers (`personal_tokens_need_approval`) hand personal tokens only to users
+a staff member has approved. Asking for one of those without approval files a
+`PersonalTokenAccess` request instead of starting the flow; once approved, the
+user goes through the same flow as on any other tier.
+
 The tokens never refresh. When the last one on a grant lapses, prune_expired
 finds the grant orphaned and revokes its Canvas token, and revoking the last
 live one here does the same at once.
@@ -31,7 +36,7 @@ from django.views.decorators.http import require_http_methods
 from canvasclient import crypto
 from registry.models import AccessTier, AppStatus, ProxyApp
 
-from .models import AuthorizationCode, ProxyToken
+from .models import AuthorizationCode, PersonalTokenAccess, ProxyToken
 
 logger = logging.getLogger(__name__)
 
@@ -90,20 +95,60 @@ def personal_app(tier):
     return app
 
 
+class TierChoiceField(forms.ModelChoiceField):
+    def __init__(self, *args, user=None, **kwargs):
+        self.user = user
+        super().__init__(*args, **kwargs)
+
+    def label_from_instance(self, tier):
+        if self.user is not None and not PersonalTokenAccess.allows(self.user, tier):
+            return f"{tier.name} (needs approval)"
+        return tier.name
+
+
 class PersonalTokenForm(forms.Form):
     label = forms.CharField(
         max_length=100,
         help_text="What it is for, so you can tell your tokens apart.",
     )
-    tier = forms.ModelChoiceField(
+    tier = TierChoiceField(
         queryset=AccessTier.objects.none(), empty_label=None, label="Access level"
     )
     lifetime = forms.TypedChoiceField(coerce=int, choices=(), label="Expires after")
+    reason = forms.CharField(
+        required=False,
+        widget=forms.Textarea(attrs={"rows": 3}),
+        label="Why you need it",
+        help_text="Only for access levels that need approval. A staff member "
+        "reads this before letting you create tokens at that level.",
+    )
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, user=None, **kwargs):
         super().__init__(*args, **kwargs)
+        self.user = user
         self.fields["tier"].queryset = offered_tiers()
+        self.fields["tier"].user = user
         self.fields["lifetime"].choices = lifetime_choices()
+
+    def clean(self):
+        cleaned = super().clean()
+        tier = cleaned.get("tier")
+        if tier is None or self.user is None:
+            return cleaned
+        if PersonalTokenAccess.allows(self.user, tier):
+            return cleaned
+        pending = PersonalTokenAccess.objects.filter(
+            user=self.user, tier=tier, status=PersonalTokenAccess.Status.PENDING
+        ).exists()
+        if pending:
+            raise forms.ValidationError(
+                f"Your request for {tier.name} tokens is still waiting for a staff member."
+            )
+        if not cleaned.get("reason", "").strip():
+            self.add_error(
+                "reason", f"{tier.name} tokens need approval. Say what you need them for."
+            )
+        return cleaned
 
 
 def _user_tokens(user):
@@ -113,8 +158,7 @@ def _user_tokens(user):
     ).select_related("grant__tier")
 
 
-@login_required
-def index(request):
+def _render_index(request, form, status=200):
     tokens = []
     if request.user.is_canvas_linked:
         tokens = _user_tokens(request.user).filter(
@@ -124,11 +168,42 @@ def index(request):
         request,
         "oauth/personal_tokens.html",
         {
-            "form": PersonalTokenForm(),
+            "form": form,
             "tokens": tokens,
+            "access_requests": PersonalTokenAccess.objects.filter(
+                user=request.user, tier__personal_tokens_need_approval=True
+            ).select_related("tier"),
             "proxy_base_url": settings.PROXY_BASE_URL,
         },
+        status=status,
     )
+
+
+@login_required
+def index(request):
+    return _render_index(request, PersonalTokenForm(user=request.user))
+
+
+def _request_access(request, tier, reason):
+    access, created = PersonalTokenAccess.objects.get_or_create(
+        user=request.user, tier=tier, defaults={"reason": reason}
+    )
+    if not created:
+        # Asking again after a rejection or revocation reopens the request.
+        access.status = PersonalTokenAccess.Status.PENDING
+        access.reason = reason
+        access.requested_at = timezone.now()
+        access.decided_at = None
+        access.decided_by = None
+        access.notes = ""
+        access.save()
+    logger.info("Personal token access requested: %s on %s", request.user, tier.slug)
+    messages.success(
+        request,
+        f"Asked for {tier.name} personal tokens. You can create them once a "
+        "staff member approves the request.",
+    )
+    return redirect("personal:index")
 
 
 @login_required
@@ -138,22 +213,14 @@ def create(request):
         messages.error(request, "Sign in with Canvas to create personal tokens.")
         return redirect("personal:index")
 
-    form = PersonalTokenForm(request.POST)
+    form = PersonalTokenForm(request.POST, user=request.user)
     if not form.is_valid():
-        return render(
-            request,
-            "oauth/personal_tokens.html",
-            {
-                "form": form,
-                "tokens": _user_tokens(request.user).filter(
-                    revoked_at__isnull=True, expires_at__gt=timezone.now()
-                ),
-                "proxy_base_url": settings.PROXY_BASE_URL,
-            },
-            status=400,
-        )
+        return _render_index(request, form, status=400)
 
     tier = form.cleaned_data["tier"]
+    if not PersonalTokenAccess.allows(request.user, tier):
+        return _request_access(request, tier, form.cleaned_data["reason"].strip())
+
     app = personal_app(tier)
     state = crypto.generate_token(24)
     verifier = crypto.generate_token(48)
@@ -226,6 +293,13 @@ def callback(request):
             "Canvas authorized a different account from the one signed in here. "
             "Sign out of Canvas, or in here, and try again.",
         )
+        return redirect("personal:index")
+
+    if not PersonalTokenAccess.allows(request.user, auth_code.app.tier):
+        # Approval was withdrawn while the user was away at Canvas.
+        auth_code.consumed_at = timezone.now()
+        auth_code.save(update_fields=["consumed_at"])
+        messages.error(request, "You no longer have approval for that access level.")
         return redirect("personal:index")
 
     with transaction.atomic():

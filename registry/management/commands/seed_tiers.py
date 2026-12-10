@@ -116,6 +116,7 @@ TIERS = [
             "url:GET|/api/v1/courses/:id",
             "url:GET|/api/v1/accounts/:account_id/courses/:id",
         ],
+        "personal_tokens_need_approval": True,
         "allow_masquerade": False,
     },
 ]

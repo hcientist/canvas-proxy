@@ -90,6 +90,11 @@ class AccessTier(models.Model):
         help_text="Offer this tier when registering an app. Turning it off hides "
         "it from the form but leaves apps already on it working.",
     )
+    personal_tokens_need_approval = models.BooleanField(
+        default=False,
+        help_text="Users need a staff member's approval before they can create "
+        "personal tokens on this tier. Staff are exempt.",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

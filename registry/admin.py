@@ -39,9 +39,10 @@ class AccessTierAdmin(admin.ModelAdmin):
         "allow_masquerade",
         "is_active",
         "accepts_new_apps",
+        "personal_tokens_need_approval",
         "app_count",
     )
-    list_filter = ("is_active", "accepts_new_apps", "enforces_scopes", "allow_masquerade")
+    list_filter = ("is_active", "accepts_new_apps", "personal_tokens_need_approval", "enforces_scopes", "allow_masquerade")
     search_fields = ("name", "slug", "canvas_client_id")
     prepopulated_fields = {"slug": ("name",)}
 

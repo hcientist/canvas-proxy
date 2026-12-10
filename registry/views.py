@@ -10,7 +10,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_http_methods
 
 from gateway.models import RequestLog
-from oauth.models import CanvasGrant
+from oauth.models import CanvasGrant, PersonalTokenAccess
 
 from .forms import ExternalAppForm, ProxyAppForm, ReviewForm
 from .models import AccessTier, AnonymousDecision, AppKind, AppStatus, ProxyApp
@@ -281,6 +281,12 @@ def review_queue(request):
         .select_related("tier", "owner", "reviewed_by")
         .order_by("-reviewed_at")[:25]
     )
+    access_requests = PersonalTokenAccess.objects.filter(
+        status=PersonalTokenAccess.Status.PENDING
+    ).select_related("user", "tier").order_by("requested_at")
+    access_granted = PersonalTokenAccess.objects.filter(
+        status=PersonalTokenAccess.Status.APPROVED
+    ).select_related("user", "tier", "decided_by")
     return render(
         request,
         "registry/review_queue.html",
@@ -288,8 +294,36 @@ def review_queue(request):
             "pending": pending,
             "anonymous_requests": anonymous_requests,
             "decided": decided,
+            "access_requests": access_requests,
+            "access_granted": access_granted,
         },
     )
+
+
+@staff_required
+@require_http_methods(["POST"])
+def review_personal_access(request, pk):
+    access = get_object_or_404(
+        PersonalTokenAccess.objects.select_related("user", "tier"), pk=pk
+    )
+    decision = request.POST.get("decision")
+    notes = request.POST.get("notes", "").strip()
+    who = access.user.display_name
+    if decision == "approve" and access.status == PersonalTokenAccess.Status.PENDING:
+        access.approve(request.user, notes)
+        messages.success(request, f"{who} can now create {access.tier.name} personal tokens.")
+    elif decision == "reject" and access.status == PersonalTokenAccess.Status.PENDING:
+        access.reject(request.user, notes)
+        messages.success(request, f"Rejected {who}'s request for {access.tier.name} tokens.")
+    elif decision == "revoke" and access.status == PersonalTokenAccess.Status.APPROVED:
+        access.revoke(request.user, notes)
+        messages.warning(
+            request,
+            f"Withdrew {who}'s {access.tier.name} approval and revoked their tokens on it.",
+        )
+    else:
+        messages.error(request, "That request has already been decided.")
+    return redirect("registry:review_queue")
 
 
 @staff_required

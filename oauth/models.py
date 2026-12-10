@@ -448,3 +448,91 @@ class ProxyToken(models.Model):
             .filter(refresh_token_digest=crypto.token_digest(raw))
             .first()
         )
+
+
+class PersonalTokenAccess(models.Model):
+    """A user's standing permission to create personal tokens on a gated tier.
+
+    Tiers with `personal_tokens_need_approval` set offer personal tokens only
+    to users a staff member has approved. Approval is per user and tier, not
+    per token: once approved, the user creates tokens as on any other tier.
+    """
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        APPROVED = "approved", "Approved"
+        REJECTED = "rejected", "Rejected"
+        REVOKED = "revoked", "Revoked"
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="personal_token_access",
+    )
+    tier = models.ForeignKey(
+        "registry.AccessTier",
+        on_delete=models.CASCADE,
+        related_name="personal_token_access",
+    )
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.PENDING
+    )
+    reason = models.TextField(help_text="Why the user needs this access level.")
+    requested_at = models.DateTimeField(default=timezone.now)
+    decided_at = models.DateTimeField(null=True, blank=True)
+    decided_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    notes = models.TextField(blank=True, help_text="Reviewer notes, shown to the user.")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("user", "tier"), name="one_personal_token_access_per_tier"
+            )
+        ]
+        ordering = ("-requested_at",)
+        verbose_name_plural = "personal token access"
+
+    def __str__(self):
+        return f"{self.user} on {self.tier}: {self.get_status_display()}"
+
+    @staticmethod
+    def allows(user, tier):
+        """May this user create personal tokens on this tier right now?"""
+        if not tier.personal_tokens_need_approval or user.is_staff:
+            return True
+        return PersonalTokenAccess.objects.filter(
+            user=user, tier=tier, status=PersonalTokenAccess.Status.APPROVED
+        ).exists()
+
+    def _decide(self, status, reviewer, notes):
+        self.status = status
+        self.decided_by = reviewer
+        self.decided_at = timezone.now()
+        self.notes = notes
+        self.save(update_fields=["status", "decided_by", "decided_at", "notes"])
+
+    def approve(self, reviewer, notes=""):
+        self._decide(self.Status.APPROVED, reviewer, notes)
+
+    def reject(self, reviewer, notes=""):
+        self._decide(self.Status.REJECTED, reviewer, notes)
+
+    def revoke(self, reviewer, notes=""):
+        """Withdraw approval and kill the user's personal tokens on this tier."""
+        self._decide(self.Status.REVOKED, reviewer, notes)
+        if not self.user.canvas_user_id:
+            return
+        grants = CanvasGrant.objects.filter(
+            app__is_personal=True,
+            tier=self.tier,
+            canvas_user_id=self.user.canvas_user_id,
+            revoked_at__isnull=True,
+        )
+        for grant in grants:
+            grant.revoke(at_canvas=True)

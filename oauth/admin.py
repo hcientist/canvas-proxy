@@ -1,6 +1,12 @@
 from django.contrib import admin, messages
 
-from .models import AuthorizationCode, AuthorizationRequest, CanvasGrant, ProxyToken
+from .models import (
+    AuthorizationCode,
+    AuthorizationRequest,
+    CanvasGrant,
+    PersonalTokenAccess,
+    ProxyToken,
+)
 
 
 @admin.register(CanvasGrant)
@@ -68,6 +74,39 @@ class AuthorizationRequestAdmin(admin.ModelAdmin):
 class AuthorizationCodeAdmin(admin.ModelAdmin):
     list_display = ("id", "app", "created_at", "expires_at", "consumed_at")
     readonly_fields = tuple(f.name for f in AuthorizationCode._meta.fields)
+
+    def has_add_permission(self, request):
+        return False
+
+
+@admin.register(PersonalTokenAccess)
+class PersonalTokenAccessAdmin(admin.ModelAdmin):
+    list_display = ("user", "tier", "status", "requested_at", "decided_by", "decided_at")
+    list_filter = ("status", "tier")
+    search_fields = ("user__username", "user__canvas_name", "reason")
+    readonly_fields = ("user", "tier", "status", "reason", "requested_at", "decided_at", "decided_by")
+    actions = ("approve_selected", "reject_selected", "revoke_selected")
+
+    @admin.action(description="Approve selected pending requests")
+    def approve_selected(self, request, queryset):
+        pending = queryset.filter(status=PersonalTokenAccess.Status.PENDING)
+        for access in pending:
+            access.approve(request.user, "Approved from the admin.")
+        self.message_user(request, f"Approved {len(pending)} request(s).")
+
+    @admin.action(description="Reject selected pending requests")
+    def reject_selected(self, request, queryset):
+        pending = queryset.filter(status=PersonalTokenAccess.Status.PENDING)
+        for access in pending:
+            access.reject(request.user, "Rejected from the admin.")
+        self.message_user(request, f"Rejected {len(pending)} request(s).")
+
+    @admin.action(description="Withdraw approval and revoke the user's tokens")
+    def revoke_selected(self, request, queryset):
+        approved = queryset.filter(status=PersonalTokenAccess.Status.APPROVED)
+        for access in approved:
+            access.revoke(request.user, "Withdrawn from the admin.")
+        self.message_user(request, f"Withdrew {len(approved)} approval(s).", messages.WARNING)
 
     def has_add_permission(self, request):
         return False

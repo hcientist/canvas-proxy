@@ -11,7 +11,12 @@ def site(request):
     }
     user = getattr(request, "user", None)
     if user is not None and user.is_authenticated and user.is_staff:
-        context["pending_review_count"] = ProxyApp.objects.filter(
-            status=AppStatus.PENDING
-        ).count()
+        from oauth.models import PersonalTokenAccess
+
+        context["pending_review_count"] = (
+            ProxyApp.objects.filter(status=AppStatus.PENDING).count()
+            + PersonalTokenAccess.objects.filter(
+                status=PersonalTokenAccess.Status.PENDING
+            ).count()
+        )
     return context
