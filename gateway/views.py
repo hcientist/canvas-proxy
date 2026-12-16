@@ -1,7 +1,9 @@
 """The proxy itself: authenticated app requests forwarded to Canvas.
 
 Anything under /api/ is passed through to the same path on the Canvas host,
-using the Canvas token stored for the caller's grant. The app's own bearer
+using the Canvas token stored for the caller's grant. So are Canvas's file
+download paths (/files/:id/download and its course, group, user, assignment
+and assessment-question forms), which sit outside /api/. The app's own bearer
 token never reaches Canvas and the Canvas token never reaches the app.
 """
 
@@ -21,6 +23,7 @@ from oauth.models import ProxyToken
 from registry.models import AnonymousDecision, AppStatus, CredentialStyle, ProxyApp
 
 from .cors import allowed_origins, origin_of
+from .downloads import is_download_path
 from .models import RequestLog
 from .netguard import check_upstream_url
 from .ratelimit import check_rate_limit
@@ -85,6 +88,16 @@ LINK_URL_RE = re.compile(r"<([^>]+)>")
 def proxy(request, upstream_path=""):
     """Forward to the Canvas API. Canvas-kind apps only."""
     return _proxy(request, "/api/" + upstream_path.lstrip("/"), external=False)
+
+
+@csrf_exempt
+def download_proxy(request, upstream_path=""):
+    """Forward a Canvas file download, which lives outside /api/.
+
+    The route only matches Canvas's download paths (see gateway.downloads),
+    and the tier's path rules still decide whether this app may use them.
+    """
+    return _proxy(request, "/" + upstream_path.lstrip("/"), external=False)
 
 
 @csrf_exempt
@@ -539,10 +552,12 @@ def _rewrite_link_header(value, external_app=None):
 
 
 def _rewrite_url(url, external_app=None):
-    """Swap the upstream origin for the proxy origin on API URLs only.
+    """Swap the upstream origin for the proxy origin on proxied URLs only.
 
-    File downloads redirect to presigned storage hosts; those must pass through
-    untouched or the signature breaks.
+    That covers Canvas API URLs and Canvas file download URLs, so a client
+    following a redirect from one download path to another stays on the proxy
+    and keeps its credentials. Downloads that redirect to presigned storage
+    hosts pass through untouched, or the signature breaks.
     """
     if external_app is not None:
         base = external_app.api_base_url
@@ -553,6 +568,10 @@ def _rewrite_url(url, external_app=None):
     canvas = client.base_url()
     if url.startswith(canvas + "/api/"):
         return settings.PROXY_BASE_URL + url[len(canvas) :]
+    if url.startswith(canvas + "/"):
+        rest = url[len(canvas) :]
+        if is_download_path(rest.split("?", 1)[0].split("#", 1)[0]):
+            return settings.PROXY_BASE_URL + rest
     return url
 
 

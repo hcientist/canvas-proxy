@@ -1,6 +1,8 @@
 from django.contrib import admin
-from django.urls import include, path
+from django.urls import include, path, re_path
 
+from gateway import views as gateway_views
+from gateway.downloads import DOWNLOAD_PATH
 from oauth import views as oauth_views
 
 urlpatterns = [
@@ -18,6 +20,13 @@ urlpatterns = [
     path("login/oauth2/token", oauth_views.canvas_style_token),
     path("api/", include("gateway.urls")),
     path("ext/", include("gateway.urls_external")),
+    # Canvas file downloads live outside /api/, so they are mirrored at the
+    # same paths here (/files/1/download, /courses/2/files/1/download, ...).
+    re_path(
+        rf"^(?P<upstream_path>{DOWNLOAD_PATH})$",
+        gateway_views.download_proxy,
+        name="canvas-download",
+    ),
     path("tokens/", include("oauth.urls_personal")),
     # Dashboard routes are last: they own the remaining namespace.
     path("", include("registry.urls")),

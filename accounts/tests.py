@@ -190,6 +190,10 @@ class SeedTiersCommandTests(TestCase):
         write = AccessTier.objects.get(slug="read_write")
 
         self.assertTrue(auth.permits("GET", "/api/v1/users/self/profile")[0])
+        # Held to the key's single scope: nothing else under users/self.
+        self.assertFalse(auth.permits("GET", "/api/v1/users/self")[0])
+        self.assertFalse(auth.permits("GET", "/api/v1/users/self/enrollments")[0])
+        self.assertFalse(auth.permits("GET", "/api/v1/users/123/profile")[0])
         self.assertFalse(auth.permits("GET", "/api/v1/courses/1")[0])
         self.assertFalse(auth.permits("GET", "/api/graphql")[0])
 
@@ -200,6 +204,68 @@ class SeedTiersCommandTests(TestCase):
         self.assertTrue(write.permits("POST", "/api/v1/courses/1/assignments")[0])
         self.assertFalse(write.permits("GET", "/api/graphql")[0])
         self.assertFalse(write.allow_masquerade)
+
+    def test_read_tiers_allow_exactly_their_scopes(self):
+        call_command("seed_tiers", verbosity=0)
+        read = AccessTier.objects.get(slug="read_only")
+        write = AccessTier.objects.get(slug="read_write")
+
+        scoped = [
+            ("GET", "/api/v1/announcements"),
+            ("HEAD", "/api/v1/announcements"),
+            ("GET", "/api/v1/courses/1/files/9"),
+            ("GET", "/api/v1/courses/sis_course_id:ABC-101/modules/3/items"),
+            ("GET", "/api/v1/courses/1/folders/by_path/a/b/c"),
+            ("GET", "/api/v1/planner/items"),
+            ("GET", "/api/v1/users/self/favorites/courses"),
+            ("GET", "/api/v1/users/self"),
+            ("GET", "/files/9/download"),
+            ("GET", "/courses/1/files/9/download/"),
+            ("GET", "/assessment_questions/5/files/9/download"),
+        ]
+        for tier in (read, write):
+            for method, path in scoped:
+                with self.subTest(tier=tier.slug, method=method, path=path):
+                    self.assertTrue(tier.permits(method, path)[0])
+
+        # No scope on either key, so the proxy refuses rather than relaying a 401.
+        for tier in (read, write):
+            for method, path in [
+                ("GET", "/api/v1/users/self/todo"),
+                ("GET", "/api/v1/courses/1/quizzes"),
+                ("PUT", "/api/v1/courses/1/modules/3"),
+                ("GET", "/files/9"),
+            ]:
+                with self.subTest(tier=tier.slug, method=method, path=path):
+                    self.assertFalse(tier.permits(method, path)[0])
+
+        # Writes only where read_write has the scope.
+        self.assertFalse(read.permits("PUT", "/api/v1/courses/1")[0])
+        self.assertTrue(write.permits("PUT", "/api/v1/courses/1")[0])
+        self.assertTrue(write.permits("DELETE", "/api/v1/courses/1/assignments/2")[0])
+        self.assertTrue(write.permits("POST", "/api/v1/accounts/1/courses")[0])
+        self.assertFalse(write.permits("PATCH", "/api/v1/courses/1")[0])
+
+        # Submissions and groups are read_write only.
+        for method, path in [
+            ("GET", "/api/v1/courses/1/assignments/2/submissions"),
+            ("GET", "/api/v1/courses/1/assignments/2/submissions/3"),
+            ("PUT", "/api/v1/courses/1/assignments/2/submissions/3"),
+            ("GET", "/api/v1/group_categories/4"),
+            ("GET", "/api/v1/group_categories/4/groups"),
+            ("GET", "/api/v1/groups/5/users"),
+        ]:
+            with self.subTest(method=method, path=path):
+                self.assertTrue(write.permits(method, path)[0])
+                self.assertFalse(read.permits(method, path)[0])
+        self.assertFalse(write.permits("POST", "/api/v1/courses/1/assignments/2/submissions")[0])
+        self.assertFalse(write.permits("DELETE", "/api/v1/courses/1/files/9")[0])
+
+    def test_every_seeded_path_rule_compiles(self):
+        call_command("seed_tiers", verbosity=0)
+        for tier in AccessTier.objects.all():
+            with self.subTest(tier=tier.slug):
+                tier.full_clean()
 
 
 class PruneCommandTests(TestCase):

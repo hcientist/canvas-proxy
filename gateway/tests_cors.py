@@ -115,6 +115,15 @@ class CorsBehaviourTests(TestCase):
         response = self.preflight(path="/api/v1/courses")
         self.assertEqual(response.status_code, 204)
 
+    def test_canvas_file_downloads_are_covered_too(self):
+        for path in ("/files/9/download", "/courses/1/files/9/download"):
+            with self.subTest(path=path):
+                self.assertEqual(self.preflight(path=path).status_code, 204)
+
+    def test_other_paths_beside_downloads_are_not_covered(self):
+        response = self.client.get("/courses/1/files/9", HTTP_ORIGIN=ORIGIN)
+        self.assertNotIn("Access-Control-Allow-Origin", response)
+
     def test_the_dashboard_is_not_exposed_cross_origin(self):
         response = self.client.get("/apps/", HTTP_ORIGIN=ORIGIN)
         self.assertNotIn("Access-Control-Allow-Origin", response)

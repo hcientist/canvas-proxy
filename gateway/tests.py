@@ -188,6 +188,26 @@ class ResponseRelayTests(GatewayTestCase):
         )
         self.assertEqual(response["Location"], f"{PROXY}/api/v1/courses/1")
 
+    def test_canvas_download_redirects_stay_on_the_proxy(self):
+        # Canvas may bounce one download URL to another on its own host; the
+        # client must keep going through the proxy, which holds the token.
+        response = self.call(
+            upstream=FakeUpstream(
+                status_code=302,
+                headers={"Location": f"{CANVAS}/courses/1/files/9/download?download_frd=1"},
+            )
+        )
+        self.assertEqual(
+            response["Location"], f"{PROXY}/courses/1/files/9/download?download_frd=1"
+        )
+
+    def test_other_canvas_page_redirects_are_left_alone(self):
+        login = f"{CANVAS}/login/canvas"
+        response = self.call(
+            upstream=FakeUpstream(status_code=302, headers={"Location": login})
+        )
+        self.assertEqual(response["Location"], login)
+
     def test_upstream_cookies_are_not_relayed(self):
         response = self.call(
             upstream=FakeUpstream(headers={"Set-Cookie": "canvas_session=abc"})
@@ -366,3 +386,71 @@ class HeaderHandlingTests(GatewayTestCase):
         self.call(extra={"HTTP_X_FORWARDED_FOR": "10.0.0.9"})
         headers = self.request_mock.call_args.kwargs["headers"]
         self.assertNotIn("x-forwarded-for", {k.lower() for k in headers})
+
+
+class FileDownloadTests(GatewayTestCase):
+    """Canvas download URLs live outside /api/ and are mirrored at the root."""
+
+    PATHS = [
+        "/files/9/download",
+        "/courses/1/files/9/download",
+        "/groups/2/files/9/download",
+        "/users/3/files/9/download",
+        "/assignments/4/files/9/download",
+        "/assessment_questions/5/files/9/download",
+    ]
+
+    def setUp(self):
+        super().setUp()
+        self.tier.path_rules = [
+            {"methods": ["GET", "HEAD"], "pattern": r"^/files/[^/]+/download/?$"},
+            {"methods": ["GET", "HEAD"],
+             "pattern": r"^/(courses|groups|users|assignments|assessment_questions)"
+                        r"/[^/]+/files/[^/]+/download/?$"},
+        ]
+        self.tier.save()
+
+    def test_each_download_form_reaches_the_same_path_on_canvas(self):
+        for path in self.PATHS:
+            with self.subTest(path=path):
+                response = self.call(path=path, data={"download_frd": "1"})
+                self.assertEqual(response.status_code, 200)
+                call = self.request_mock.call_args.kwargs
+                self.assertEqual(call["url"], f"{CANVAS}{path}")
+                self.assertEqual(call["params"], [("download_frd", "1")])
+                self.assertEqual(
+                    call["headers"]["Authorization"], "Bearer canvas-access-token"
+                )
+
+    def test_a_presigned_storage_redirect_passes_through(self):
+        presigned = "https://inst-fs.example.com/files/blob?token=abc"
+        response = self.call(
+            path="/files/9/download",
+            upstream=FakeUpstream(status_code=302, headers={"Location": presigned}),
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], presigned)
+
+    def test_the_tier_still_decides(self):
+        self.tier.path_rules = [{"methods": ["GET"], "pattern": r"^/api/v1/courses(/|$)"}]
+        self.tier.save()
+        response = self.call(path="/files/9/download")
+        self.assertEqual(response.status_code, 403)
+        self.request_mock.assert_not_called()
+
+    def test_downloads_need_a_bearer_token(self):
+        response = self.client.get("/files/9/download")
+        self.assertEqual(response.status_code, 401)
+
+    def test_writes_to_a_download_path_are_refused(self):
+        response = self.call(path="/files/9/download", method="post")
+        self.assertEqual(response.status_code, 403)
+        self.request_mock.assert_not_called()
+
+    def test_only_download_paths_are_routed(self):
+        # The file's page, or anything else at the root, is not proxied.
+        for path in ("/files/9", "/courses/1/files/9", "/files/9/download/extra"):
+            with self.subTest(path=path):
+                response = self.call(path=path)
+                self.request_mock.assert_not_called()
+                self.assertNotEqual(response.status_code, 200)

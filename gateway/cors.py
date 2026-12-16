@@ -23,6 +23,8 @@ from django.http import HttpResponse
 
 from registry.models import AppStatus, ProxyApp
 
+from .downloads import is_download_path
+
 logger = logging.getLogger(__name__)
 
 # Only the machine-facing surface. The dashboard and consent screens are
@@ -138,4 +140,7 @@ class CorsMiddleware:
 
 
 def _is_cors_path(path):
-    return any(path.startswith(prefix) for prefix in CORS_PATHS)
+    if any(path.startswith(prefix) for prefix in CORS_PATHS):
+        return True
+    # Canvas file downloads are proxied outside /api/ (see gateway.downloads).
+    return is_download_path(path)
