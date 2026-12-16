@@ -486,8 +486,9 @@ key name.
 
 **At rest.** Canvas tokens and developer-key secrets are Fernet-encrypted.
 Proxy-issued tokens are stored only as HMAC digests keyed by `SECRET_KEY`, so a
-database dump yields no usable credential. Client secrets go through Django's
-password hasher and are shown exactly once.
+database dump yields no usable *API* credential. It does still yield live
+dashboard sessions; see [Security analysis](#security-analysis-liabilities-and-blast-radius).
+Client secrets go through Django's password hasher and are shown exactly once.
 
 **In transit.** The app's bearer token is never forwarded upstream; the Canvas
 token is never returned downstream. Cookies, `Authorization`, and
@@ -502,6 +503,274 @@ whole tier upstream, which is why the tiers exist as separate keys.
 **Audit.** Every proxied call is recorded — app, Canvas user, method, path,
 status, duration, and the denial reason if refused — visible in the admin, on
 the app's own page, and to reviewers.
+
+---
+
+## Security analysis: liabilities and blast radius
+
+The section above describes what the proxy defends against. This one sets out
+what it puts at risk. Citations are `file:line` as of commit `cbb70cd`.
+
+The proxy exists so that developers never hold a Canvas developer key or a
+Canvas token. The price is that **this host holds all of them.** Every Canvas
+token that any user has granted to any app, the developer-key secrets that can
+renew those tokens, and the key that decrypts both all sit on one server. In
+the normal design each app would hold only its own users' tokens. A breach of
+one app would then expose one app's users. A breach of this proxy exposes every
+user of every app on every tier.
+
+### What it holds
+
+| # | Secret | Where it lives | Protection | What it unlocks | Source |
+|---|---|---|---|---|---|
+| 1 | `TOKEN_ENCRYPTION_KEY` (Fernet) | `.env`, container environment | none (plaintext) | Decrypts rows 3, 4, 5 and 6 | [config/settings.py:229](config/settings.py#L229), [canvasclient/crypto.py:20-41](canvasclient/crypto.py#L20-L41) |
+| 2 | `DJANGO_SECRET_KEY` | `.env`, container environment | none; **falls back to a public default** | HMAC key for every proxy token and code; Django signing | [config/settings.py:52](config/settings.py#L52), [canvasclient/crypto.py:70-78](canvasclient/crypto.py#L70-L78) |
+| 3 | Canvas developer-key secrets (three keys, one per tier) | `.env` **and** the database, copied from the environment on every container start | Fernet in the DB, plaintext in the environment | With the key ID: exchanges codes and **renews any stored refresh token** issued under that key | [registry/models.py:49-52](registry/models.py#L49-L52), [registry/models.py:109-115](registry/models.py#L109-L115), [seed_tiers.py:301-319](registry/management/commands/seed_tiers.py#L301-L319), [docker-entrypoint.sh:33](docker-entrypoint.sh#L33) |
+| 4 | Canvas access token, one per user per app | `oauth_canvasgrant` table | Fernet | Acts in Canvas **as that user**, within the key's scopes, for about an hour | [oauth/models.py:127-129](oauth/models.py#L127-L129), [oauth/models.py:231-233](oauth/models.py#L231-L233) |
+| 5 | Canvas refresh token, one per user per app | `oauth_canvasgrant` table | Fernet | With row 3, a fresh access token whenever wanted. Canvas refresh tokens don't expire; they stop working only when revoked | [oauth/models.py:128](oauth/models.py#L128), [oauth/models.py:267-284](oauth/models.py#L267-L284), [canvasclient/client.py:92-101](canvasclient/client.py#L92-L101) |
+| 6 | Third-party API keys and secrets (external apps) | `registry_proxyapp` table | Fernet | Whatever the provider issued: billing, quota and any data behind that key | [registry/models.py:279-280](registry/models.py#L279-L280), [registry/models.py:428-434](registry/models.py#L428-L434), [gateway/views.py:492-505](gateway/views.py#L492-L505) |
+| 7 | Dashboard sessions, staff sessions included | `django_session` table (the default DB backend; no `SESSION_ENGINE` is set) | **none**: the row key *is* the cookie value | Takes over any signed-in session, including a staff reviewer's | [config/settings.py:96](config/settings.py#L96) |
+| 8 | Staff passwords | `accounts_user` table | Django password hasher | `/admin/`: every tier, app and grant | [config/urls.py:9](config/urls.py#L9), [accounts/models.py:5-9](accounts/models.py#L5-L9) |
+| 9 | Postgres password | `.env`, container environment | none | The database, and so rows 3–8 | [docker-compose.yml:37](docker-compose.yml#L37), [docker-compose.yml:54](docker-compose.yml#L54) |
+| 10 | Newly minted app client secret | session, until the next page render | none | That app's token endpoint | [registry/views.py:391-397](registry/views.py#L391-L397) |
+| 11 | Proxy access and refresh tokens, codes | `oauth_proxytoken`, `oauth_authorizationcode` | HMAC-SHA256 digest only | Nothing, unless the attacker also has the live process | [oauth/models.py:371-374](oauth/models.py#L371-L374), [oauth/models.py:402-419](oauth/models.py#L402-L419) |
+| 12 | App client secrets (at rest) | `registry_proxyapp` | Django password hasher | Nothing directly | [registry/models.py:498-522](registry/models.py#L498-L522) |
+
+All of the high-value secrets are kept together. Rows 1, 2, 3 and 9 are
+environment variables of the same process: the compose file loads one `.env`
+into one container ([docker-compose.yml:32-37](docker-compose.yml#L32-L37)).
+Rows 3–6 are encrypted with row 1, and the process that holds row 1 also
+decrypts them on every request
+([gateway/views.py:371](gateway/views.py#L371), [oauth/models.py:286-290](oauth/models.py#L286-L290)).
+Fernet protects a stolen backup. It does nothing against an attacker who is
+running code inside the app.
+
+### What a stolen Canvas token can do
+
+Canvas tokens are **delegated**. Each carries the Canvas permissions of the
+person who authorized it, limited to the developer key's scopes. The scopes
+alone don't set the blast radius. What matters is the scopes combined with the
+most privileged person who has ever clicked *Authorize*.
+
+| Tier | Scopes | Worst case if a teacher or admin has authorized an app on it |
+|---|---|---|
+| `auth_only` | 1: own profile ([seed_tiers.py:238-240](registry/management/commands/seed_tiers.py#L238-L240)) | Name, avatar, login ID, primary email |
+| `read_only` | 145 ([seed_tiers.py:48-195](registry/management/commands/seed_tiers.py#L48-L195)) | Everything a user can read in their courses: rosters, enrollments, sections, files and file contents (through the download routes), pages, modules, calendars |
+| `read_write` | 159 ([seed_tiers.py:198-213](registry/management/commands/seed_tiers.py#L198-L213)) | All of the above, plus **grade changes** (`PUT …/submissions/:user_id`, line 209), **course deletion** (`DELETE /courses/:id`, line 205), assignment create/edit/delete, and **account-level course creation** (`POST /accounts/:account_id/courses`, line 203) |
+
+The proxy can also hand out tokens that are wider than any of these.
+
+- **Unscoped keys.** If a tier's `enforces_scopes` is off, the proxy sends
+  Canvas no scope list at all
+  ([oauth/views.py:274](oauth/views.py#L274)). If the Canvas key itself has
+  *Enforce Scopes* off, each token carries **everything the user can do in
+  Canvas**. The setup notes above suggest leaving the `full` tier's key
+  unscoped. Doing so makes every grant on that tier a full-account credential.
+- **Masquerade.** `allow_masquerade` lets `as_user_id=` through
+  ([gateway/views.py:485-486](gateway/views.py#L485-L486),
+  [registry/models.py:81-85](registry/models.py#L81-L85)). If it is on for a
+  tier where an account admin has authorized an app, that admin's stored token
+  can act as *any user in the account*.
+- **Empty rules mean no rules.** An empty `allowed_methods` or `path_rules`
+  list allows everything
+  ([registry/models.py:166-172](registry/models.py#L166-L172)). Anyone who can
+  edit a tier in the admin can remove the proxy-side gate entirely. Canvas's
+  scope enforcement is then the only check left.
+
+Personal tokens add one more exposure. They are bearer tokens that live for up
+to 7 days and go into users' scripts and shell history
+([config/settings.py:246](config/settings.py#L246),
+[oauth/personal.py:308-313](oauth/personal.py#L308-L313)). Whoever holds one
+can use it, from anywhere, until it expires or is revoked.
+
+### If the proxy is compromised
+
+Scenarios are listed from most to least damaging.
+
+**1. Code execution in the app container** (a vulnerable dependency, a
+malicious package, access to the Docker host, a leaked image along with its
+environment). The attacker has every secret in the table.
+
+- They decrypt every `CanvasGrant`. They then call the Canvas token endpoint
+  with each tier's key ID and secret and each stored refresh token
+  ([canvasclient/client.py:92-101](canvasclient/client.py#L92-L101)). The
+  result is a fresh access token for **every user with a live grant**, and they
+  can repeat it whenever they like. These tokens are ordinary Canvas tokens
+  that never pass through the proxy again. The proxy's tier rules, rate limit,
+  audit log and suspend button don't apply to them.
+- Every third-party API key registered by an external app is exposed.
+- Every tier's developer key lists this host as its only redirect URI. The
+  attacker controls the consent screen and the callback, so new authorizations
+  go to them. To users the flow looks like the trusted institutional proxy,
+  because it is. That makes it an effective phishing step for collecting more
+  tokens.
+- The audit log is in the same database
+  ([gateway/models.py:4-37](gateway/models.py#L4-L37)) and can be edited or
+  deleted. Canvas's own logs are the only record the attacker cannot rewrite.
+
+**2. Database disclosure only** (a backup, a snapshot, SQL injection, an
+exposed Postgres). On its own, the Fernet ciphertext is safe. Several things in
+the database are not:
+
+- **Live sessions.** Each `django_session.session_key` is a working cookie. An
+  unexpired staff session gives full use of `/admin/`. See scenario 4 for what
+  that allows.
+- **The key may be guessable.** With `DEBUG` on and no `TOKEN_ENCRYPTION_KEY`
+  set, the Fernet key is derived from `SECRET_KEY`
+  ([canvasclient/crypto.py:29-32](canvasclient/crypto.py#L29-L32)).
+  `SECRET_KEY` silently defaults to a string published in this repository
+  ([config/settings.py:52](config/settings.py#L52)). In that configuration a
+  database dump decrypts to every Canvas token and every developer-key secret.
+- **Personal data.** Canvas user IDs, names, emails and login IDs. Also up to
+  90 days of request logs: who opened which course, file or submission, and
+  from which IP
+  ([gateway/models.py:19-26](gateway/models.py#L19-L26),
+  [config/settings.py:252](config/settings.py#L252)). For student records this
+  is FERPA-relevant data in its own right.
+
+**3. Environment leak only** (`.env` committed, `docker inspect`, CI output,
+a `DEBUG=True` error page; see [.env.example:9-13](.env.example#L9-L13)). The
+attacker has the developer-key secrets, the Fernet key and `SECRET_KEY`, but
+none of the ciphertext. A developer-key secret can't produce a token without
+an authorization code, and Canvas sends codes only to this proxy's callback. So
+this leak is serious but not yet exploitable. It becomes fully exploitable with
+a database copy (scenario 2), or with control of the proxy's DNS name or TLS
+certificate. Rotate everything regardless.
+
+**4. Staff account compromise.** Staff sign in to `/admin/` with a password.
+There is no second factor and no lockout
+([config/urls.py:9](config/urls.py#L9)). The admin hides the encrypted fields
+([registry/admin.py:19](registry/admin.py#L19),
+[oauth/admin.py:37](oauth/admin.py#L37)), so a staff member can't read stored
+secrets. They can still:
+
+- clear a tier's rules, so Canvas scopes are the only limit;
+- turn on masquerade;
+- approve any app, including an external one with anonymous access;
+- approve `read_write` personal tokens for themselves;
+- replace a tier's developer-key secret.
+
+**5. Reverse proxy or `web` network compromise.** TLS ends at Nginx Proxy
+Manager. From there the traffic is plain HTTP on the shared `web` network
+([docker-compose.yml:43-45](docker-compose.yml#L43-L45)). Anyone on that
+network can see bearer tokens, authorization codes, client secrets, personal
+tokens and session cookies. Any container on `web` can also reach
+`canvas-proxy:8000` directly and set its own `X-Forwarded-Proto`, which the
+app trusts ([config/settings.py:215-216](config/settings.py#L215-L216),
+[docker-compose.yml:42](docker-compose.yml#L42)).
+
+**6. A malicious or compromised registered app.** It holds proxy tokens for
+its own users, and in principle its reach is bounded by its tier's rules.
+Weakness A below shows that bound can be bypassed.
+
+### Weaknesses in the current code
+
+**A. Path rules can be bypassed with `..` segments. Confirmed.** The tier
+rules are matched against the raw request path
+([gateway/views.py:295](gateway/views.py#L295)). `requests`/`urllib3` then
+collapses dot-segments when it builds the upstream URL
+([gateway/views.py:385-399](gateway/views.py#L385-L399)). Django has already
+decoded `%2e%2e` to `..` by then, so the encoded form gets through even if
+Nginx normalizes literal dots. Any rule built from a `*glob` scope compiles to
+`.+` ([seed_tiers.py:39-40](registry/management/commands/seed_tiers.py#L39-L40)),
+and `.+` matches `../..`. The `read_only` tier has three such scopes
+([seed_tiers.py:113](registry/management/commands/seed_tiers.py#L113), 128,
+137). The demonstration below used a `read_only` app with Canvas mocked out:
+
+```
+403 /api/graphql                                                      (denied, as intended)
+200 /api/v1/courses/1/folders/by_path/../../../../../graphql          => https://<canvas>/api/graphql
+200 /api/v1/courses/1/folders/by_path/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/graphql
+                                                                      => https://<canvas>/api/graphql
+200 /api/v1/courses/1/folders/by_path/../../../../accounts/1/users    => https://<canvas>/api/v1/accounts/1/users
+```
+
+Both of the tier's explicit denials (`^/api/graphql` and `^/api/v1/accounts`,
+[seed_tiers.py:255-259](registry/management/commands/seed_tiers.py#L255-L259))
+are bypassed. The user's real Canvas token goes upstream with the request.
+Canvas's own scope enforcement on the developer key is now the only control.
+Where a key is broader than its tier, the gap between the two is open. The
+README endorses that setup ("one broadly-scoped key can still back a narrow
+tier"). So is any key without enforced scopes. The fix is to reject any path
+containing a `.` or `..` segment, after percent-decoding, before evaluating
+the rules.
+
+**B. `SECRET_KEY` has a public default and nothing refuses it**
+([config/settings.py:52](config/settings.py#L52)). `TOKEN_ENCRYPTION_KEY` is
+required outside `DEBUG`
+([canvasclient/crypto.py:22-28](canvasclient/crypto.py#L22-L28)).
+`DJANGO_SECRET_KEY` is not. A deployment that forgets to set it runs with a
+signing and HMAC key published in this repository.
+
+**C. The audit IP can be forged.** `_client_ip` trusts the **leftmost**
+`X-Forwarded-For` entry
+([gateway/views.py:644-650](gateway/views.py#L644-L650)). That entry is the
+one the caller supplies, and Nginx appends its own entry after it. Any caller
+can therefore choose the IP that appears in the audit log.
+
+**D. The SSRF guard resolves the name twice.** `assert_safe_host` resolves the
+hostname ([gateway/netguard.py:77](gateway/netguard.py#L77)), and `requests`
+resolves it again when it connects
+([gateway/views.py:196](gateway/views.py#L196),
+[gateway/views.py:390](gateway/views.py#L390)). A DNS-rebinding name can pass
+the check and then connect to a private address. HTTPS-only upstreams with
+certificate verification limit this a great deal: an internal service won't
+present a valid certificate for the attacker's hostname. The risk is low, but
+the check is not the hard boundary the comment suggests.
+
+**E. The rate limit fails open.** If the cache errors, every request is allowed
+([gateway/ratelimit.py:23-30](gateway/ratelimit.py#L23-L30)). The anonymous
+`/ext/public/` route depends on that limit as its only ceiling
+([gateway/views.py:170-177](gateway/views.py#L170-L177)).
+
+**F. Smaller OAuth issues.** `plain` PKCE is accepted
+([oauth/views.py:39](oauth/views.py#L39),
+[oauth/views.py:188-199](oauth/views.py#L188-L199)). At the token endpoint
+`redirect_uri` is checked only if the client sends it
+([oauth/views.py:490-496](oauth/views.py#L490-L496)). RFC 6749 §4.1.3 requires
+it whenever the authorization request included it. In practice both are
+covered by client authentication or S256 PKCE.
+
+### If you suspect a compromise
+
+Do these in order. The first step is the only one that doesn't depend on the
+proxy behaving honestly.
+
+1. **Turn off all three developer keys in Canvas** (Admin → Developer Keys →
+   *Off*). This invalidates every token issued under them, including any the
+   attacker minted with stolen refresh tokens. Revoking inside the proxy does
+   not reach tokens the attacker already holds. Then issue new keys.
+2. Rotate `TOKEN_ENCRYPTION_KEY`, `DJANGO_SECRET_KEY` and `POSTGRES_PASSWORD`.
+   A new `SECRET_KEY` invalidates every proxy token (their digests no longer
+   match) and every session.
+3. Ask each external app's owner to rotate the third-party key they registered.
+4. Investigate from Canvas's logs and developer-key usage, not from
+   `RequestLog`: that table lives in the database the attacker could write to.
+
+### Reducing the liability
+
+- **Fix weakness A**, then require `DJANGO_SECRET_KEY` outside `DEBUG`
+  (weakness B).
+- **Never run an unscoped key.** Keep *Enforce Scopes* on for every tier, and
+  keep `allow_masquerade` off. The tier's `enforces_scopes` flag must match the
+  key, or Canvas, not the proxy, decides the scopes.
+- **Give the `read_write` tier its own scrutiny.** Its tokens can change grades
+  and delete courses. Keep personal-token approval on for it, and consider
+  telling instructors and admins not to authorize apps on it with their main
+  account.
+- **Separate the secrets.** Supply the Fernet key and developer-key secrets
+  from a secrets manager or Docker secrets instead of the shared `.env`, and
+  keep the DB password away from the process that can decrypt. Drop the secrets
+  from the environment once `seed_tiers` has copied them into the database.
+- **Harden `/admin/`.** Restrict it by IP or VPN, or put SSO and MFA in front
+  of it. A staff session is worth almost as much as the database.
+- **Ship `RequestLog` off the host** as it is written, so a compromise can't
+  erase its own trail.
+- **Keep the `web` network to the reverse proxy alone**, or terminate TLS in
+  the container.
+- **Shorten exposure.** Lower `REFRESH_TOKEN_TTL` and `PERSONAL_TOKEN_MAX_TTL`,
+  and run `prune_expired` daily, so fewer live Canvas grants are on hand to
+  steal.
 
 ---
 
