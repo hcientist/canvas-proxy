@@ -24,6 +24,11 @@ from canvasclient import client, crypto
 
 logger = logging.getLogger(__name__)
 
+# A grant without a Canvas refresh token dies with its access token. Proxy
+# tokens on it end this long before then, and prune_expired revokes the grant
+# in that window, while Canvas still accepts the token for the revocation.
+CANVAS_REVOKE_MARGIN = timezone.timedelta(minutes=5)
+
 
 @dataclass
 class CanvasToken:
@@ -247,7 +252,10 @@ class CanvasGrant(models.Model):
     def store_canvas_payload(self, payload):
         """Persist the token fields from a Canvas token response."""
         self.access_token_encrypted = crypto.encrypt(payload["access_token"])
-        if payload.get("refresh_token"):
+        if not settings.CANVAS_KEEP_REFRESH_TOKENS:
+            # Dropped on receipt: the grant lasts as long as this access token.
+            self.refresh_token_encrypted = ""
+        elif payload.get("refresh_token"):
             # Canvas omits refresh_token on refresh responses; keep the old one.
             self.refresh_token_encrypted = crypto.encrypt(payload["refresh_token"])
         expires_in = payload.get("expires_in")
@@ -256,6 +264,17 @@ class CanvasGrant(models.Model):
             if expires_in
             else None
         )
+
+    @property
+    def canvas_deadline(self):
+        """When this grant stops reaching Canvas, or None if it can renew itself.
+
+        Only a grant holding a Canvas access token but no refresh token has
+        one; proxy tokens issued on it end CANVAS_REVOKE_MARGIN before it.
+        """
+        if self.refresh_token_encrypted or not self.access_token_encrypted:
+            return None
+        return self.access_token_expires_at
 
     def needs_refresh(self, skew_seconds=120):
         if not self.access_token_expires_at:
@@ -285,8 +304,10 @@ class CanvasGrant(models.Model):
 
     def usable_access_token(self):
         """The Canvas token to send upstream, refreshing it first if stale."""
-        if self.needs_refresh():
+        if self.needs_refresh() and self.refresh_token_encrypted:
             self.refresh()
+        # Without a refresh token the stored one is all there is; proxy tokens
+        # on such a grant expire before it does.
         return self.access_token
 
     def revoke(self, at_canvas=True):
@@ -397,14 +418,21 @@ class ProxyToken(models.Model):
 
         A non-refreshable token gets no refresh token, and its refresh window
         closes when it expires, so prune_expired sees the grant as orphaned
-        once the last such token lapses.
+        once the last such token lapses. A grant without a Canvas refresh
+        token issues only non-refreshable tokens, ending before its Canvas
+        token does.
         """
+        # Refreshing can't carry a grant past its Canvas token either.
+        refreshable = refreshable and not grant.canvas_deadline
         access_raw = crypto.generate_token(40)
         refresh_raw = crypto.generate_token(40) if refreshable else None
         now = timezone.now()
         expires_at = now + timezone.timedelta(
             seconds=lifetime or settings.ACCESS_TOKEN_TTL
         )
+        if grant.canvas_deadline:
+            # The grant can't outlive its Canvas token, so neither can this.
+            expires_at = min(expires_at, grant.canvas_deadline - CANVAS_REVOKE_MARGIN)
         token = cls.objects.create(
             grant=grant,
             access_token_digest=crypto.token_digest(access_raw),

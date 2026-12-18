@@ -1,4 +1,5 @@
 from django import forms
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db.models import Q
 
@@ -66,12 +67,28 @@ REDIRECT_URI_HELP = (
 
 COMMON_FIELDS = ("name", "description", "homepage_url", "redirect_uris", "is_public_client")
 
-COMMON_LABELS = {"is_public_client": "Public client (no secret, PKCE required)"}
+COMMON_LABELS = {
+    "is_public_client": "Public client (no secret, PKCE required)",
+    "wants_refresh_tokens": "Request refresh tokens",
+}
 
 COMMON_HELP = {
     "is_public_client": "Tick for single-page apps, mobile apps, and CLI tools "
     "that cannot keep a secret.",
+    "wants_refresh_tokens": "Tick only if your app must keep working past the "
+    "access token's hour without sending the user through sign-in again. "
+    "Reviewers see this, and changing it sends the app back for review.",
 }
+
+NO_REFRESH_NOTE = (
+    " This proxy currently keeps no refresh tokens, so it can't issue any. You "
+    "can still ask: the request is recorded in case that changes."
+)
+
+
+def note_refresh_availability(form):
+    if not settings.CANVAS_KEEP_REFRESH_TOKENS:
+        form.fields["wants_refresh_tokens"].help_text += NO_REFRESH_NOTE
 
 
 class ProxyAppForm(forms.ModelForm):
@@ -83,7 +100,15 @@ class ProxyAppForm(forms.ModelForm):
 
     class Meta:
         model = ProxyApp
-        fields = ("name", "description", "homepage_url", "tier", "redirect_uris", "is_public_client")
+        fields = (
+            "name",
+            "description",
+            "homepage_url",
+            "tier",
+            "redirect_uris",
+            "is_public_client",
+            "wants_refresh_tokens",
+        )
         widgets = {"description": forms.Textarea(attrs={"rows": 4})}
         labels = {"tier": "Access level", **COMMON_LABELS}
         help_texts = {
@@ -101,6 +126,7 @@ class ProxyAppForm(forms.ModelForm):
         self.fields["tier"].queryset = AccessTier.objects.filter(offered, is_active=True)
         self.fields["tier"].empty_label = None
         self.fields["tier"].required = True
+        note_refresh_availability(self)
 
 
 HTTP_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
@@ -140,6 +166,7 @@ class ExternalAppForm(forms.ModelForm):
             "credential_name",
             "upstream_client_id",
             "is_public_client",
+            "wants_refresh_tokens",
             "allow_anonymous",
         )
         widgets = {"description": forms.Textarea(attrs={"rows": 4})}
@@ -169,6 +196,7 @@ class ExternalAppForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["api_base_url"].required = True
+        note_refresh_availability(self)
         if self.instance and self.instance.pk and self.instance.allowed_methods:
             self.fields["allowed_methods"].initial = self.instance.allowed_methods
 

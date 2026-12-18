@@ -311,6 +311,12 @@ class ProxyApp(models.Model):
         default=False,
         help_text="Public clients (SPAs, mobile, CLI) hold no secret and must use PKCE.",
     )
+    wants_refresh_tokens = models.BooleanField(
+        default=False,
+        help_text="The developer asks for refresh tokens, so users stay signed in "
+        "past the access token's lifetime. Issued only while the proxy keeps "
+        "Canvas refresh tokens (CANVAS_KEEP_REFRESH_TOKENS).",
+    )
     is_personal = models.BooleanField(
         default=False,
         editable=False,
@@ -337,6 +343,11 @@ class ProxyApp(models.Model):
     class Meta:
         ordering = ("-created_at",)
         indexes = [models.Index(fields=["status"])]
+
+    @property
+    def issues_refresh_tokens(self):
+        """Whether tokens issued to this app come with a refresh token."""
+        return self.wants_refresh_tokens and settings.CANVAS_KEEP_REFRESH_TOKENS
 
     def __str__(self):
         return self.name
