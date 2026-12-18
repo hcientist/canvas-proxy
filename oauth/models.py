@@ -164,7 +164,9 @@ class CanvasGrant(models.Model):
         identity = {
             "tier": None if app.is_external else tier,
             "canvas_user_id": canvas_user_id,
-            "canvas_user_name": str(canvas_user.get("name") or "")[:255],
+            "canvas_user_name": str(canvas_user.get("name") or "")[:255]
+            if settings.CANVAS_KEEP_USER_DETAILS
+            else "",
             "canvas_global_id": str(canvas_user.get("global_id") or ""),
             "scopes": [] if app.is_external else list(tier.scopes or []),
         }

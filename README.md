@@ -792,6 +792,30 @@ A Canvas access token can only be revoked while it is still valid, so an
 expired one is refreshed first and the fresh token revoked; otherwise Canvas
 answers 401 and the integration stays listed.
 
+### Keeping no user details
+
+By default the proxy stores the name, email, Canvas login id and avatar that
+Canvas reports at dashboard sign-in, and the user's name on each app grant.
+With `CANVAS_KEEP_USER_DETAILS=false` it keeps only the Canvas user id:
+
+- dashboard sign-in skips the profile call, so it never receives the email,
+  login id or avatar; the name in Canvas's token response is dropped too, and
+  the account shows as `canvas-<id>`;
+- details stored earlier are cleared at the user's next sign-in;
+- app grants keep no name, so the `user.name` in the proxy's token response is
+  empty. Apps that want a name fetch `/api/v1/users/self/profile` through the
+  proxy, as before; the proxy passes that through without storing it;
+- a **Profile** page (linked from the name in the header) lets users give a
+  name and an email if they wish. Reviewers see the email on the review page.
+
+After switching, clear what's already stored, once, before users add their
+own details (it blanks Canvas-linked accounts' emails too):
+
+```bash
+docker compose exec -T canvas-proxy python manage.py scrub_user_details --dry-run
+docker compose exec -T canvas-proxy python manage.py scrub_user_details
+```
+
 Once, after upgrading from a version that let re-authorizations pile up, fold
 each user's duplicate grants for an app into the newest one:
 

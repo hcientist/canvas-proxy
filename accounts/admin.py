@@ -15,7 +15,14 @@ class CanvasUserAdmin(UserAdmin):
         "last_canvas_login",
     )
     list_filter = ("is_staff", "is_superuser", "is_active")
-    search_fields = ("username", "email", "canvas_name", "canvas_login_id", "canvas_user_id")
+    search_fields = (
+        "username",
+        "email",
+        "preferred_name",
+        "canvas_name",
+        "canvas_login_id",
+        "canvas_user_id",
+    )
     readonly_fields = ("last_canvas_login",)
     fieldsets = UserAdmin.fieldsets + (
         (
@@ -26,6 +33,7 @@ class CanvasUserAdmin(UserAdmin):
                     "canvas_login_id",
                     "canvas_name",
                     "canvas_avatar_url",
+                    "preferred_name",
                     "last_canvas_login",
                 )
             },

@@ -19,17 +19,27 @@ class User(AbstractUser):
     canvas_login_id = models.CharField(max_length=255, blank=True)
     canvas_name = models.CharField(max_length=255, blank=True)
     canvas_avatar_url = models.URLField(blank=True, max_length=500)
+    preferred_name = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="A name the user chose to give, used when Canvas details aren't kept.",
+    )
     last_canvas_login = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         db_table = "accounts_user"
 
     def __str__(self):
-        return self.canvas_name or self.get_username()
+        return self.preferred_name or self.canvas_name or self.get_username()
 
     @property
     def display_name(self):
-        return self.canvas_name or self.get_full_name() or self.get_username()
+        return (
+            self.preferred_name
+            or self.canvas_name
+            or self.get_full_name()
+            or self.get_username()
+        )
 
     @property
     def is_canvas_linked(self):

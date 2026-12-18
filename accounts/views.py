@@ -8,9 +8,11 @@ proxy never stores a token from a dashboard sign-in.
 import logging
 import secrets
 
+from django import forms
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import get_user_model, login, logout
+from django.contrib.auth.decorators import login_required
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -148,7 +150,8 @@ def canvas_login_callback(request):
 
     profile = {}
     try:
-        profile = client.get_json("/api/v1/users/self/profile", access_token)
+        if settings.CANVAS_KEEP_USER_DETAILS:
+            profile = client.get_json("/api/v1/users/self/profile", access_token)
     except client.CanvasError as exc:
         # Not fatal: we already know who they are from the token response.
         logger.info("Could not read Canvas profile during sign-in: %s", exc)
@@ -161,7 +164,23 @@ def canvas_login_callback(request):
     return redirect(next_url or settings.LOGIN_REDIRECT_URL)
 
 
+CANVAS_DETAIL_FIELDS = ("canvas_name", "canvas_login_id", "canvas_avatar_url")
+
+
 def _upsert_user(canvas_user_id, canvas_user, profile):
+    if not settings.CANVAS_KEEP_USER_DETAILS:
+        # Only the Canvas id is kept. Anything stored while details were kept
+        # goes now; the email is left alone, as the user may have given it.
+        user, _ = User.objects.get_or_create(
+            canvas_user_id=canvas_user_id,
+            defaults={"username": f"canvas-{canvas_user_id}"},
+        )
+        for field in CANVAS_DETAIL_FIELDS:
+            setattr(user, field, "")
+        user.last_canvas_login = timezone.now()
+        user.save(update_fields=[*CANVAS_DETAIL_FIELDS, "last_canvas_login"])
+        return user
+
     defaults = {
         "canvas_name": profile.get("name") or canvas_user.get("name") or "",
         "canvas_login_id": profile.get("login_id") or "",
@@ -187,3 +206,28 @@ def logout_view(request):
     logout(request)
     messages.success(request, "Signed out.")
     return redirect(settings.LOGOUT_REDIRECT_URL)
+
+
+class ProfileForm(forms.ModelForm):
+    class Meta:
+        model = User
+        fields = ("preferred_name", "email")
+        labels = {"preferred_name": "Name", "email": "Email"}
+        help_texts = {
+            "preferred_name": "Optional. Shown to reviewers and in the header "
+            "instead of your Canvas id.",
+            "email": "Optional. Lets reviewers contact you about your apps.",
+        }
+
+
+@login_required
+def profile_view(request):
+    if settings.CANVAS_KEEP_USER_DETAILS:
+        # Canvas supplies these and would overwrite them at the next sign-in.
+        return redirect("registry:app_list")
+    form = ProfileForm(request.POST or None, instance=request.user)
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        messages.success(request, "Saved.")
+        return redirect("accounts:profile")
+    return render(request, "accounts/profile.html", {"form": form})

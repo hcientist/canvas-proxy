@@ -2,7 +2,7 @@
 {% block title %}Review {{ app.name }}{% endblock %}
 {% block content %}
 <h1>{{ app.name }} <span class="badge {{ app.status }}">{{ app.get_status_display }}</span></h1>
-<p class="lede">Submitted by {{ app.owner.display_name }}{% if app.owner.canvas_login_id %} ({{ app.owner.canvas_login_id }}){% endif %}.</p>
+<p class="lede">Submitted by {{ app.owner.display_name }}{% if app.owner.canvas_login_id %} ({{ app.owner.canvas_login_id }}){% endif %}{% if app.owner.email %} &middot; <a href="mailto:{{ app.owner.email }}">{{ app.owner.email }}</a>{% endif %}.</p>
 
 <div class="panel">
   <dl class="kv">
