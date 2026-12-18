@@ -24,6 +24,8 @@
     <dt>Client ID</dt><dd><code>{{ app.client_id }}</code></dd>
     <dt>Client type</dt>
     <dd>{% if app.is_public_client %}Public (PKCE required, no secret){% else %}Confidential{% if app.client_secret_hint %} &middot; secret ends <code>{{ app.client_secret_hint }}</code>{% endif %}{% endif %}</dd>
+    <dt>Refresh tokens</dt>
+    <dd>{% if app.issues_refresh_tokens %}Requested and issued{% elif app.wants_refresh_tokens %}Requested, but this proxy keeps no refresh tokens right now, so none are issued. Users sign in again when the access token expires.{% else %}Not requested. Users sign in again when the access token expires.{% endif %}</dd>
     {% if app.is_external %}
       <dt>API base URL</dt><dd><code>{{ app.api_base_url }}</code></dd>
       <dt>Credentials sent</dt>

@@ -63,6 +63,10 @@ def offered_tiers():
 
 
 def lifetime_choices():
+    if not settings.CANVAS_KEEP_REFRESH_TOKENS:
+        # The token can't outlive the Canvas token behind it, which is
+        # Canvas's to set (an hour by default).
+        return [(3600, "About an hour (as long as the Canvas token lasts)")]
     return [
         (seconds, label)
         for seconds, label in LIFETIMES

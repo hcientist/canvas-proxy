@@ -401,8 +401,16 @@ curl -X POST https://your-proxy-host/oauth2/token \
   -d redirect_uri=... -d code=...
 ```
 
-Returns `access_token`, `refresh_token`, `expires_in`, and a `user` block
-shaped like Canvas's own token response.
+Returns `access_token`, `expires_in`, and a `user` block shaped like Canvas's
+own token response, plus a `refresh_token` if the app gets them (below).
+
+**Refresh tokens are opt-in.** A registration asks for them with *Request
+refresh tokens*, unticked by default; reviewers see the request, and changing
+it sends the app back for review. Without one, the user signs in again when
+the access token expires (an hour). Apps registered before the option existed
+were migrated as having asked. A request is honoured only while the proxy
+keeps Canvas refresh tokens (`CANVAS_KEEP_REFRESH_TOKENS`, below); while it
+doesn't, the form says so, but still records the request in case that changes.
 
 **3. Call the API**
 
@@ -771,6 +779,9 @@ proxy behaving honestly.
 - **Shorten exposure.** Lower `REFRESH_TOKEN_TTL` and `PERSONAL_TOKEN_MAX_TTL`,
   and run `prune_expired` daily, so fewer live Canvas grants are on hand to
   steal.
+- **Keep no refresh tokens.** `CANVAS_KEEP_REFRESH_TOKENS=false` removes row 5
+  from the table above: a stolen database then holds only access tokens that
+  die within the hour. See [Keeping no refresh tokens](#keeping-no-refresh-tokens).
 
 ---
 
@@ -791,6 +802,35 @@ detection still has something to match.
 A Canvas access token can only be revoked while it is still valid, so an
 expired one is refreshed first and the fresh token revoked; otherwise Canvas
 answers 401 and the integration stays listed.
+
+### Keeping no refresh tokens
+
+With `CANVAS_KEEP_REFRESH_TOKENS=false` the proxy discards each Canvas refresh
+token as soon as Canvas sends it. In consequence:
+
+- no app is issued a refresh token, whatever its registration asked for, and
+  the token endpoint refuses any issued earlier;
+- every proxy token ends 5 minutes before the Canvas access token behind it,
+  about 55 minutes after sign-in, after which the user signs in again;
+- the personal-token page offers only that lifetime;
+- the discovery document stops listing the `refresh_token` grant.
+
+Canvas accepts a revocation only while the access token is valid, so
+`prune_expired` revokes each such grant in those last 5 minutes. **Run it every
+few minutes** in this mode, or users' Approved Integrations fill with entries
+nothing can revoke.
+
+Turning the setting off doesn't touch refresh tokens already stored. Then run,
+once:
+
+```bash
+docker compose exec -T canvas-proxy python manage.py drop_refresh_tokens --dry-run
+docker compose exec -T canvas-proxy python manage.py drop_refresh_tokens
+```
+
+It revokes grants whose access token has already lapsed (using the refresh
+token one last time), and for the rest drops the refresh token and cuts their
+live proxy tokens back to end before the access token.
 
 Once, after upgrading from a version that let re-authorizations pile up, fold
 each user's duplicate grants for an app into the newest one:

@@ -1,7 +1,10 @@
 """Delete spent OAuth state and aged-out audit rows. Run from cron, daily.
 
 Also revokes grants no app can reach any more, so their Canvas tokens stop
-showing under the user's Approved Integrations.
+showing under the user's Approved Integrations. That includes grants holding no
+Canvas refresh token (CANVAS_KEEP_REFRESH_TOKENS off) whose access token is
+about to lapse: Canvas only accepts a revocation while the token is still
+valid, so with that setting off, run this every few minutes, not daily.
 """
 
 from django.conf import settings
@@ -10,7 +13,13 @@ from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 
 from gateway.models import RequestLog
-from oauth.models import AuthorizationCode, AuthorizationRequest, CanvasGrant, ProxyToken
+from oauth.models import (
+    CANVAS_REVOKE_MARGIN,
+    AuthorizationCode,
+    AuthorizationRequest,
+    CanvasGrant,
+    ProxyToken,
+)
 
 # A grant this new may still be waiting for its authorization code to be
 # exchanged, so it is left alone even if it has no tokens yet.
@@ -40,6 +49,19 @@ def orphaned_grants(now):
     )
 
 
+def lapsing_grants(now):
+    """Active grants with no Canvas refresh token whose access token is ending.
+
+    Their proxy tokens have already expired (they end CANVAS_REVOKE_MARGIN
+    early), so revoking now loses nothing and clears the Canvas-side entry.
+    """
+    return CanvasGrant.objects.filter(
+        revoked_at__isnull=True,
+        refresh_token_encrypted="",
+        access_token_expires_at__lte=now + CANVAS_REVOKE_MARGIN,
+    ).exclude(access_token_encrypted="").select_related("tier")
+
+
 class Command(BaseCommand):
     help = "Remove expired authorization state, dead tokens and old request logs."
 
@@ -60,6 +82,8 @@ class Command(BaseCommand):
         log_cutoff = now - timezone.timedelta(days=settings.REQUEST_LOG_RETENTION_DAYS)
 
         orphans = list(orphaned_grants(now))
+        seen = {grant.pk for grant in orphans}
+        orphans += [g for g in lapsing_grants(now) if g.pk not in seen]
         if not dry_run:
             for grant in orphans:
                 grant.revoke(at_canvas=True)

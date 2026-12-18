@@ -501,7 +501,9 @@ def _token_authorization_code(request):
     with transaction.atomic():
         auth_code.consumed_at = timezone.now()
         auth_code.save(update_fields=["consumed_at"])
-        proxy_token, access_raw, refresh_raw = ProxyToken.issue(auth_code.grant)
+        proxy_token, access_raw, refresh_raw = ProxyToken.issue(
+            auth_code.grant, refreshable=app.issues_refresh_tokens
+        )
 
     return _token_response(proxy_token, access_raw, refresh_raw, auth_code.grant)
 
@@ -518,6 +520,13 @@ def _token_refresh(request):
     existing = ProxyToken.lookup_refresh(raw_refresh)
     if not existing or existing.grant.app_id != app.id:
         return _json_error("invalid_grant", "Unknown refresh token.")
+    if not app.issues_refresh_tokens or existing.grant.canvas_deadline:
+        # Issued before the app or the proxy stopped using refresh tokens.
+        return _json_error(
+            "invalid_grant",
+            "This proxy no longer issues refresh tokens to this app. "
+            "Send the user through authorization again.",
+        )
     if not existing.grant.is_active:
         return _json_error("invalid_grant", "The underlying Canvas grant was revoked.")
 
@@ -549,7 +558,6 @@ def _token_response(proxy_token, access_raw, refresh_raw, grant):
         "access_token": access_raw,
         "token_type": "Bearer",
         "expires_in": max(expires_in, 0),
-        "refresh_token": refresh_raw,
         "scope": " ".join(grant.scopes or []),
         # Mirrors Canvas's own token response so existing clients can read it.
         "user": {
@@ -558,6 +566,9 @@ def _token_response(proxy_token, access_raw, refresh_raw, grant):
             "global_id": grant.canvas_global_id,
         },
     }
+    if refresh_raw:
+        # Omitted, not null, when the app gets none (RFC 6749 section 5.1).
+        payload["refresh_token"] = refresh_raw
     response = JsonResponse(payload)
     response["Cache-Control"] = "no-store"
     response["Pragma"] = "no-cache"
@@ -618,7 +629,8 @@ def metadata(request):
             "token_endpoint": f"{base}/oauth2/token",
             "revocation_endpoint": f"{base}/oauth2/revoke",
             "response_types_supported": ["code"],
-            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "grant_types_supported": ["authorization_code"]
+            + (["refresh_token"] if settings.CANVAS_KEEP_REFRESH_TOKENS else []),
             "code_challenge_methods_supported": sorted(SUPPORTED_CHALLENGE_METHODS),
             "token_endpoint_auth_methods_supported": [
                 "client_secret_basic",

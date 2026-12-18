@@ -28,6 +28,8 @@
     <dd>{% for uri in app.redirect_uris %}<code>{{ uri }}</code><br>{% empty %}<span class="muted">None</span>{% endfor %}</dd>
     <dt>Client type</dt>
     <dd>{% if app.is_public_client %}Public (PKCE){% else %}Confidential{% endif %}</dd>
+    <dt>Refresh tokens</dt>
+    <dd>{% if app.wants_refresh_tokens %}Requested{% if not app.issues_refresh_tokens %} (not issued: the proxy keeps no refresh tokens){% endif %}{% else %}Not requested{% endif %}</dd>
     {% if app.homepage_url %}<dt>Homepage</dt><dd><a href="{{ app.homepage_url }}" rel="noopener noreferrer">{{ app.homepage_url }}</a></dd>{% endif %}
     <dt>Client ID</dt><dd><code>{{ app.client_id }}</code></dd>
     <dt>Submitted</dt><dd>{{ app.submitted_at|default:"—" }}</dd>

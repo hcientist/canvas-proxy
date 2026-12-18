@@ -242,6 +242,10 @@ AUTHORIZATION_REQUEST_TTL = int(env("AUTHORIZATION_REQUEST_TTL", "600"))
 AUTHORIZATION_CODE_TTL = int(env("AUTHORIZATION_CODE_TTL", "60"))
 ACCESS_TOKEN_TTL = int(env("ACCESS_TOKEN_TTL", "3600"))
 REFRESH_TOKEN_TTL = int(env("REFRESH_TOKEN_TTL", str(90 * 24 * 3600)))
+# Keep Canvas refresh tokens (encrypted) so grants outlive the hour-long Canvas
+# access token. Off: the proxy drops each refresh token on receipt, issues no
+# refresh tokens to apps, and every proxy token ends with its Canvas token.
+CANVAS_KEEP_REFRESH_TOKENS = env_bool("CANVAS_KEEP_REFRESH_TOKENS", True)
 # Longest lifetime the personal-token page offers. Those tokens never refresh.
 PERSONAL_TOKEN_MAX_TTL = int(env("PERSONAL_TOKEN_MAX_TTL", str(7 * 24 * 3600)))
 

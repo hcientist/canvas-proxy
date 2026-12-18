@@ -36,6 +36,7 @@ def make_app(owner, tier, status=AppStatus.APPROVED, **kwargs):
     defaults = {
         "name": "Gradebook Sync",
         "redirect_uris": ["https://app.example.edu/callback"],
+        "wants_refresh_tokens": True,
     }
     defaults.update(kwargs)
     app = ProxyApp(owner=owner, tier=tier, status=status, **defaults)
@@ -318,11 +319,28 @@ class DashboardTests(TestCase):
                 "homepage_url": "",
                 "tier": self.tier.pk,
                 "redirect_uris": "https://app.example.edu/callback",
+                "wants_refresh_tokens": "on",
             },
         )
         self.app.refresh_from_db()
         self.assertEqual(self.app.status, AppStatus.APPROVED)
         self.assertEqual(self.app.name, "Renamed")
+
+    def test_changing_the_refresh_token_request_resets_approval(self):
+        self.client.force_login(self.owner)
+        self.client.post(
+            reverse("registry:app_edit", args=[self.app.pk]),
+            {
+                "name": self.app.name,
+                "description": "",
+                "homepage_url": "",
+                "tier": self.tier.pk,
+                "redirect_uris": "https://app.example.edu/callback",
+            },
+        )
+        self.app.refresh_from_db()
+        self.assertFalse(self.app.wants_refresh_tokens)
+        self.assertNotEqual(self.app.status, AppStatus.APPROVED)
 
 
 @override_settings(CANVAS_BASE_URL="https://canvas.test")

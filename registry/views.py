@@ -27,6 +27,7 @@ REVIEW_TRIGGERING_FIELDS = {
     "api_base_url",
     "allowed_methods",
     "credential_style",
+    "wants_refresh_tokens",
 }
 
 
