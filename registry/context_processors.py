@@ -8,6 +8,7 @@ def site(request):
         "proxy_base_url": settings.PROXY_BASE_URL,
         "canvas_base_url": settings.CANVAS_BASE_URL,
         "pending_review_count": 0,
+        "keep_user_details": settings.CANVAS_KEEP_USER_DETAILS,
     }
     user = getattr(request, "user", None)
     if user is not None and user.is_authenticated and user.is_staff:

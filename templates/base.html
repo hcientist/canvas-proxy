@@ -104,7 +104,11 @@
           <a href="{% url 'registry:review_queue' %}">Review{% if pending_review_count %} ({{ pending_review_count }}){% endif %}</a>
           <a href="/admin/">Admin</a>
         {% endif %}
-        <span class="muted small">{{ user.display_name }}</span>
+        {% if keep_user_details %}
+          <span class="muted small">{{ user.display_name }}</span>
+        {% else %}
+          <a class="small" href="{% url 'accounts:profile' %}">{{ user.display_name }}</a>
+        {% endif %}
         <form method="post" action="{% url 'accounts:logout' %}" style="margin:0">
           {% csrf_token %}
           <button class="btn secondary" type="submit">Sign out</button>
